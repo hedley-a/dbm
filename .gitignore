@@ -9,3 +9,5 @@
 *.map
 .DS_Store
 Thumbs.db
+*.png
+*.pdf
