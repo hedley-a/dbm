@@ -1,0 +1,11 @@
+{
+    "files.exclude": {
+        "**/*.pdf": true,
+        "**/*.png": true,
+        "**/EMC_compliance.md": true,
+        "**/schematic_dbl": true,
+        "**/OccupancyIdentify.md": true,
+
+        
+    }
+}
