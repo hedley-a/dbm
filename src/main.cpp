@@ -1,40 +1,49 @@
-#include <Arduino.h>
-#include <Adafruit_TinyUSB.h>
 #include <Adafruit_SPIFlash.h>
+#include <Adafruit_TinyUSB.h>
+#include <Arduino.h>
 #include <bluefruit.h>
 
 // ============================================================================
 // 1. TIMING & PIN DEFINITIONS (Seeed XIAO nRF52840)
 // ============================================================================
-#define SAMPLE_INTERVAL_MS 60000UL  // Exact 60-second cadence on 32.768 kHz LFXO
+#define SAMPLE_INTERVAL_MS 60000UL // Exact 60-second cadence on 32.768 kHz LFXO
 
 // Debug Jumper Pin: D3 on XIAO nRF52840 is physical pin P0.29
-#define DEBUG_PIN      D3  
-#define DEBUG_PORT_PIN 29  // P0.29
+#define DEBUG_PIN D3
+#define DEBUG_PORT_PIN 29 // P0.29
 
 // Dual NTC Thermistor & Half-Bias Reference Pins
 const int PIN_EXCITATION = D9; // Switched 3V3 bias rail for NTC dividers
-const int PIN_AMB        = D0; // A0 / D0: Ambient NTC Probe
-const int PIN_DBP        = D1; // A1 / D1: DBP NTC Probe
-const int PIN_HALF_BIAS  = D2; // A2 / D2 (P0.28): 18k/18k midpoint reference
+const int PIN_AMB = D0;        // A0 / D0: Ambient NTC Probe
+const int PIN_DBP = D1;        // A1 / D1: DBP NTC Probe
+const int PIN_HALF_BIAS = D2;  // A2 / D2 (P0.28): 18k/18k midpoint reference
 
 // ============================================================================
 // 2. THERMISTOR LOOKUP TABLE (-18°C to +60°C, 18k Bias)
 // ============================================================================
-const uint32_t R_BIAS      = 18000;
-const int16_t  TEMP_OFFSET = 18;
+const uint32_t R_BIAS = 18000;
+const int16_t TEMP_OFFSET = 18;
 
 const uint16_t R_TABLE[] = {
-    61990, 59100, 56360, 53762, 51298, 48961, 46742, 44636, // -18 to -11°C (0..7)
-    42636, 40737, 38933, 37218, 35588, 34038, 32564, 31161, // -10 to -3°C  (8..15)
-    29827, 28557, 27348, 26196, 25099, 24054, 23058, 22108, //  -2 to 5°C   (16..23)
-    21203, 20339, 19516, 18730, 17979, 17263, 16579, 15926, //   6 to 13°C  (24..31)
-    15302, 14706, 14136, 13591, 13070, 12571, 12094, 11638, //  14 to 21°C  (32..39)
-    11202, 10784, 10383, 10000, 9633,  9281,  8944,  8621,  //  22 to 29°C  (40..47)
-    8311,  8014,  7729,  7455,  7193,  6941,  6699,  6467,  //  30 to 37°C  (48..55)
-    6245,  6030,  5825,  5627,  5437,  5255,  5079,  4911,  //  38 to 45°C  (56..63)
-    4748,  4592,  4442,  4297,  4158,  4024,  3895,  3771,  //  46 to 53°C  (64..71)
-    3651,  3536,  3425,  3318,  3215,  3116,  3020         //  54 to 60°C  (72..78)
+    61990, 59100, 56360, 53762, 51298, 48961, 46742,
+    44636, // -18 to -11°C (0..7)
+    42636, 40737, 38933, 37218, 35588, 34038, 32564,
+    31161, // -10 to -3°C  (8..15)
+    29827, 28557, 27348, 26196, 25099, 24054, 23058,
+    22108, //  -2 to 5°C   (16..23)
+    21203, 20339, 19516, 18730, 17979, 17263, 16579,
+    15926, //   6 to 13°C  (24..31)
+    15302, 14706, 14136, 13591, 13070, 12571, 12094,
+    11638, //  14 to 21°C  (32..39)
+    11202, 10784, 10383, 10000, 9633,  9281,  8944,
+    8621, //  22 to 29°C  (40..47)
+    8311,  8014,  7729,  7455,  7193,  6941,  6699,
+    6467, //  30 to 37°C  (48..55)
+    6245,  6030,  5825,  5627,  5437,  5255,  5079,
+    4911, //  38 to 45°C  (56..63)
+    4748,  4592,  4442,  4297,  4158,  4024,  3895,
+    3771,                                          //  46 to 53°C  (64..71)
+    3651,  3536,  3425,  3318,  3215,  3116,  3020 //  54 to 60°C  (72..78)
 };
 const int TABLE_SIZE = sizeof(R_TABLE) / sizeof(*R_TABLE);
 
@@ -43,20 +52,21 @@ const int TABLE_SIZE = sizeof(R_TABLE) / sizeof(*R_TABLE);
 // ============================================================================
 Adafruit_FlashTransport_QSPI flashTransport;
 
-BLEService        loggerService = BLEService(0x1234); 
-BLECharacteristic dataChar      = BLECharacteristic(0x5678);
-volatile bool     isConnected    = false; 
-volatile bool     debugWoke      = false;
-bool              debugEnabled   = false;
-TaskHandle_t      loopTaskHandle = NULL;
-uint32_t          nextWakeMs     = 0;
+BLEService loggerService = BLEService(0x1234);
+BLECharacteristic dataChar = BLECharacteristic(0x5678);
+volatile bool isConnected = false;
+volatile bool debugWoke = false;
+bool debugEnabled = false;
+TaskHandle_t loopTaskHandle = NULL;
+uint32_t nextWakeMs = 0;
 
-// Joyce Study Central-Difference Buffers (DBP probe, 1-min cadence -> R_dev only)
-float   tHist[3]    = {0.0f, 0.0f, 0.0f}; // Timestamps in minutes
-float   dbpHist[3]  = {0.0f, 0.0f, 0.0f}; // Burst-averaged DBP °C
-uint8_t dbpCount    = 0;
-float   latestR_dev = 0.0f;               // Most recent R_i (°C/min)
-bool    rDevValid   = false;
+// Joyce Study Central-Difference Buffers (DBP probe, 1-min cadence -> R_dev
+// only)
+float tHist[3] = {0.0f, 0.0f, 0.0f};   // Timestamps in minutes
+float dbpHist[3] = {0.0f, 0.0f, 0.0f}; // Burst-averaged DBP °C
+uint8_t dbpCount = 0;
+float latestR_dev = 0.0f; // Most recent R_i (°C/min)
+bool rDevValid = false;
 
 // 16-byte naturally aligned BLE payload (4 floats x 4 bytes = 16 bytes)
 struct SensorPayload {
@@ -89,7 +99,7 @@ void disconnect_callback(uint16_t conn_handle, uint8_t reason);
 extern "C" void GPIOTE_IRQHandler(void) {
   if (NRF_GPIOTE->EVENTS_PORT) {
     NRF_GPIOTE->EVENTS_PORT = 0;
-    
+
     // Disable SENSE while pin is held LOW to prevent an interrupt storm
     NRF_P0->PIN_CNF[DEBUG_PORT_PIN] &= ~GPIO_PIN_CNF_SENSE_Msk;
     debugWoke = true;
@@ -104,14 +114,14 @@ extern "C" void GPIOTE_IRQHandler(void) {
 }
 
 void armZeroPowerSenseWake() {
-  NRF_P0->PIN_CNF[DEBUG_PORT_PIN] = 
-      (GPIO_PIN_CNF_DIR_Input       << GPIO_PIN_CNF_DIR_Pos)   |
-      (GPIO_PIN_CNF_INPUT_Connect   << GPIO_PIN_CNF_INPUT_Pos) |
-      (GPIO_PIN_CNF_PULL_Pullup     << GPIO_PIN_CNF_PULL_Pos)  |
-      (GPIO_PIN_CNF_SENSE_Low       << GPIO_PIN_CNF_SENSE_Pos);
+  NRF_P0->PIN_CNF[DEBUG_PORT_PIN] =
+      (GPIO_PIN_CNF_DIR_Input << GPIO_PIN_CNF_DIR_Pos) |
+      (GPIO_PIN_CNF_INPUT_Connect << GPIO_PIN_CNF_INPUT_Pos) |
+      (GPIO_PIN_CNF_PULL_Pullup << GPIO_PIN_CNF_PULL_Pos) |
+      (GPIO_PIN_CNF_SENSE_Low << GPIO_PIN_CNF_SENSE_Pos);
 
   NRF_GPIOTE->EVENTS_PORT = 0;
-  NRF_GPIOTE->INTENSET    = GPIOTE_INTENSET_PORT_Msk;
+  NRF_GPIOTE->INTENSET = GPIOTE_INTENSET_PORT_Msk;
 
   NVIC_SetPriority(GPIOTE_IRQn, 6);
   NVIC_ClearPendingIRQ(GPIOTE_IRQn);
@@ -141,27 +151,30 @@ void enterDebugMode(bool onBoot) {
   debugWoke = false;
   ulTaskNotifyTake(pdTRUE, 0); // Clear any pending task notification
 
-  NRF_UART0->ENABLE = UART_ENABLE_ENABLE_Enabled; 
+  NRF_UART0->ENABLE = UART_ENABLE_ENABLE_Enabled;
   Serial.begin(115200);
 
   pinMode(LED_GREEN, OUTPUT);
   for (int i = 0; i < 6; i++) {
-    digitalWrite(LED_GREEN, LOW);  delay(150);
-    digitalWrite(LED_GREEN, HIGH); delay(150);
+    digitalWrite(LED_GREEN, LOW);
+    delay(150);
+    digitalWrite(LED_GREEN, HIGH);
+    delay(150);
   }
 
   if (onBoot) {
     Serial.println("DEBUG MODE ACTIVE (Boot): USB Serial enabled.");
   } else {
-    Serial.println("DEBUG MODE ACTIVE (PORT SENSE Instant Wake): USB Serial enabled.");
+    Serial.println(
+        "DEBUG MODE ACTIVE (PORT SENSE Instant Wake): USB Serial enabled.");
   }
 }
 
 void exitDebugMode() {
   debugEnabled = false;
   Serial.end();
-  NRF_UART0->ENABLE = 0; 
-  armZeroPowerSenseWake(); 
+  NRF_UART0->ENABLE = 0;
+  armZeroPowerSenseWake();
 }
 
 // ============================================================================
@@ -169,15 +182,16 @@ void exitDebugMode() {
 // ============================================================================
 void shutdownOnboardFlash() {
   flashTransport.begin();
-  flashTransport.runCommand(0xB9); 
+  flashTransport.runCommand(0xB9);
   flashTransport.end();
 }
 
 void setupBLE() {
   Bluefruit.begin();
-  Bluefruit.autoConnLed(false); 
-  Bluefruit.setTxPower(-8);     
-  
+  Bluefruit.autoConnLed(false);
+  Bluefruit.setTxPower(-0);
+  Bluefruit.setName("XIAO_Logger");
+
   Bluefruit.Periph.setConnectCallback(connect_callback);
   Bluefruit.Periph.setDisconnectCallback(disconnect_callback);
 
@@ -188,10 +202,12 @@ void setupBLE() {
   dataChar.begin();
 
   Bluefruit.Advertising.clearData();
-  Bluefruit.Advertising.setInterval(48, 48); 
+  Bluefruit.Advertising.setInterval(48, 48);
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addTxPower();
-  Bluefruit.setName("XIAO_Logger");
+  // Bluefruit.setName("XIAO_Logger");
+  Bluefruit.Advertising
+      .addName(); // <-- Puts "XIAO_Logger" inside the 31-byte beacon packet!
 }
 
 void disableAllUnusedPins() {
@@ -203,20 +219,26 @@ void disableAllUnusedPins() {
   pinMode(PIN_EXCITATION, OUTPUT);
   digitalWrite(PIN_EXCITATION, LOW);
 
-  // Set analog probe & half-bias inputs to high-impedance INPUT (no pull resistors)
+  // Set analog probe & half-bias inputs to high-impedance INPUT (no pull
+  // resistors)
   pinMode(PIN_AMB, INPUT);
   pinMode(PIN_DBP, INPUT);
   pinMode(PIN_HALF_BIAS, INPUT);
 
-  pinMode(LED_RED, OUTPUT);   digitalWrite(LED_RED, HIGH);   
-  pinMode(LED_GREEN, OUTPUT); digitalWrite(LED_GREEN, HIGH); 
-  pinMode(LED_BLUE, OUTPUT);  digitalWrite(LED_BLUE, HIGH);  
+  pinMode(LED_RED, OUTPUT);
+  digitalWrite(LED_RED, HIGH);
+  pinMode(LED_GREEN, OUTPUT);
+  digitalWrite(LED_GREEN, HIGH);
+  pinMode(LED_BLUE, OUTPUT);
+  digitalWrite(LED_BLUE, HIGH);
 
-  // Clamp unused P1 edge pins to Ground (Exclude P1.14 which is D9 / PIN_EXCITATION)
+  // Clamp unused P1 edge pins to Ground (Exclude P1.14 which is D9 /
+  // PIN_EXCITATION)
   uint8_t p1_unused[] = {11, 12, 13, 15};
-  for(uint8_t i = 0; i < sizeof(p1_unused); i++) {
-    NRF_P1->PIN_CNF[p1_unused[i]] = (GPIO_PIN_CNF_DIR_Input << GPIO_PIN_CNF_DIR_Pos) |
-                                    (GPIO_PIN_CNF_PULL_Pulldown << GPIO_PIN_CNF_PULL_Pos);
+  for (uint8_t i = 0; i < sizeof(p1_unused); i++) {
+    NRF_P1->PIN_CNF[p1_unused[i]] =
+        (GPIO_PIN_CNF_DIR_Input << GPIO_PIN_CNF_DIR_Pos) |
+        (GPIO_PIN_CNF_PULL_Pulldown << GPIO_PIN_CNF_PULL_Pos);
   }
 }
 
@@ -251,16 +273,22 @@ float lookupTempFloat(uint32_t resistance) {
   return t1 + ((r1 - (float)resistance) / (r1 - r2));
 }
 
-// 18-sample trimmed burst (~36 ms): drops min & max, averages remaining 16 samples
+// 18-sample trimmed burst: includes 1 throwaway read after channel switch for
+// 18k impedance
 uint32_t readBurstAdc(int pin) {
+  (void)analogRead(pin); // Dummy read to clear SAADC sample-and-hold capacitor
+  delayMicroseconds(200);
+
   uint32_t sum = 0;
   uint32_t minVal = 65535;
   uint32_t maxVal = 0;
 
   for (int i = 0; i < 18; i++) {
     uint32_t val = analogRead(pin);
-    if (val < minVal) minVal = val;
-    if (val > maxVal) maxVal = val;
+    if (val < minVal)
+      minVal = val;
+    if (val > maxVal)
+      maxVal = val;
     sum += val;
     delay(2);
   }
@@ -268,177 +296,225 @@ uint32_t readBurstAdc(int pin) {
 }
 
 void measureNtcBurst(float &ambTempC, float &dbpTempC) {
-  // Use VDD/4 reference with 1/4 gain (AR_VDD4 = full 0..VDD ratiometric range)
-  analogReference(AR_VDD4);
+  // Keep AR_INTERNAL_3_0 (3.6V range) permanently so we NEVER switch ADC
+  // references
+  analogReference(AR_INTERNAL_3_0);
   analogReadResolution(12);
 
-// Power on excitation rail (D9) briefly for measurement
-digitalWrite(PIN_EXCITATION, HIGH);
-delay(15); // Allow RC filter/capacitance on probe lines to settle
-uint32_t vMid = readBurstAdc(PIN_HALF_BIAS);
-uint32_t vAmb = readBurstAdc(PIN_AMB);
-uint32_t vDbp = readBurstAdc(PIN_DBP);
-// Immediately shut off excitation rail (0 uA leak during sleep)
-digitalWrite(PIN_EXCITATION, LOW);
-// Derive exact excitation rail ADC count from the 18k/18k midpoint divider
-uint32_t vExcitation = 2 * vMid;
-uint32_t rAmb = (vExcitation > vAmb && vAmb > 10)
-? (R_BIAS * vAmb) / (vExcitation - vAmb)
-: 0;
-uint32_t rDbp = (vExcitation > vDbp && vDbp > 10)
-? (R_BIAS * vDbp) / (vExcitation - vDbp)
-: 0;
-ambTempC = lookupTempFloat(rAmb);
-dbpTempC = lookupTempFloat(rDbp);
+  // Power on excitation rail (D9) briefly for measurement
+  digitalWrite(PIN_EXCITATION, HIGH);
+  delay(25); // Allow RC filter/capacitance on 18k divider lines to fully settle
+
+  uint32_t vMid = readBurstAdc(PIN_HALF_BIAS);
+  uint32_t vAmb = readBurstAdc(PIN_AMB);
+  uint32_t vDbp = readBurstAdc(PIN_DBP);
+
+  // Immediately shut off excitation rail (0 uA leak during sleep)
+  digitalWrite(PIN_EXCITATION, LOW);
+
+  // Derive exact excitation rail ADC count from the 18k/18k midpoint divider
+  uint32_t vExcitation = 2 * vMid;
+
+  uint32_t rAmb = (vExcitation > vAmb && vAmb > 10)
+                      ? (R_BIAS * vAmb) / (vExcitation - vAmb)
+                      : 0;
+  uint32_t rDbp = (vExcitation > vDbp && vDbp > 10)
+                      ? (R_BIAS * vDbp) / (vExcitation - vDbp)
+                      : 0;
+
+  if (debugEnabled) {
+    Serial.print("RAW ADC -> vMid: ");
+    Serial.print(vMid);
+    Serial.print(" | vAmb: ");
+    Serial.print(vAmb);
+    Serial.print(" (R=");
+    Serial.print(rAmb);
+    Serial.print(")");
+    Serial.print(" | vDbp: ");
+    Serial.print(vDbp);
+    Serial.print(" (R=");
+    Serial.print(rDbp);
+    Serial.println(")");
+  }
+
+  ambTempC = lookupTempFloat(rAmb);
+  dbpTempC = lookupTempFloat(rDbp);
 }
+
 void resetDerivatives() {
-dbpCount = 0;
-rDevValid = false;
-latestR_dev = 0.0f;
+  dbpCount = 0;
+  rDevValid = false;
+  latestR_dev = 0.0f;
 }
 void updateDbpDerivative(float tempBurstAvgC, uint32_t sampleMs) {
-if (tempBurstAvgC <= -90.0f) {
-resetDerivatives();
-return;
+  if (tempBurstAvgC <= -90.0f) {
+    resetDerivatives();
+    return;
+  }
+  float tNowMin = sampleMs / 60000.0f;
+  // Fill initial 3-point temperature window: [0]=T_{i-1}, [1]=T_i, [2]=T_{i+1}
+  if (dbpCount < 3) {
+    tHist[dbpCount] = tNowMin;
+    dbpHist[dbpCount] = tempBurstAvgC;
+    dbpCount++;
+    if (dbpCount < 3)
+      return; // First R ready after 3 samples (2 minutes)
+  } else {
+    tHist[0] = tHist[1];
+    tHist[1] = tHist[2];
+    tHist[2] = tNowMin;
+    dbpHist[0] = dbpHist[1];
+    dbpHist[1] = dbpHist[2];
+    dbpHist[2] = tempBurstAvgC;
+  }
+  // Central-Difference First Derivative: R_i = (T_{i+1} - T_{i-1}) / (t_{i+1} -
+  // t_{i-1})
+  float dtTemp = tHist[2] - tHist[0];
+  if (dtTemp <= 0.05f)
+    return;
+  latestR_dev = (dbpHist[2] - dbpHist[0]) / dtTemp;
+  rDevValid = true;
 }
-float tNowMin = sampleMs / 60000.0f;
-// Fill initial 3-point temperature window: [0]=T_{i-1}, [1]=T_i, [2]=T_{i+1}
-if (dbpCount < 3) {
-tHist[dbpCount] = tNowMin;
-dbpHist[dbpCount] = tempBurstAvgC;
-dbpCount++;
-if (dbpCount < 3) return; // First R ready after 3 samples (2 minutes)
-} else {
-tHist[0] = tHist[1];
-tHist[1] = tHist[2];
-tHist[2] = tNowMin;
-dbpHist[0] = dbpHist[1];
-dbpHist[1] = dbpHist[2];
-dbpHist[2] = tempBurstAvgC;
-}
-// Central-Difference First Derivative: R_i = (T_{i+1} - T_{i-1}) / (t_{i+1} - t_{i-1})
-float dtTemp = tHist[2] - tHist[0];
-if (dtTemp <= 0.05f) return;
-latestR_dev = (dbpHist[2] - dbpHist[0]) / dtTemp;
-rDevValid = true;
-}
+
 float readBatteryVoltage() {
-// 1. Enable the voltage divider MOSFET (P0.14 LOW = ON)
-digitalWrite(VBAT_ENABLE, LOW);
-delay(2); // Let filter capacitor & divider settle
-// 2. Configure 12-bit ADC with 3.6V internal reference
-analogReference(AR_INTERNAL_3_0);
-analogReadResolution(12);
-uint32_t adcSum = 0;
-for (int i = 0; i < 4; i++) {
-adcSum += analogRead(PIN_VBAT);
+  // 1. Enable the voltage divider MOSFET (P0.14 LOW = ON)
+  digitalWrite(VBAT_ENABLE, LOW);
+  delay(5); // Let filter capacitor & high-impedance 1M/510k divider settle
+
+  // 2. Keep AR_INTERNAL_3_0 (3.6V range) consistent across all ADC reads
+  analogReference(AR_INTERNAL_3_0);
+  analogReadResolution(12);
+
+  // Throwaway dummy read to clear SAADC sample-and-hold capacitor
+  (void)analogRead(PIN_VBAT);
+  delayMicroseconds(200);
+
+  // Take 4 samples and average
+  uint32_t adcSum = 0;
+  for (int i = 0; i < 4; i++) {
+    adcSum += analogRead(PIN_VBAT);
+    delay(1);
+  }
+  float avgAdc = adcSum / 4.0f;
+
+  // 3. Immediately turn OFF voltage divider (P0.14 HIGH = OFF, 0 uA leak)
+  digitalWrite(VBAT_ENABLE, HIGH);
+
+  // XIAO nRF52840 divider ratio is 1M / (1M + 510k) -> multiplier = 1510 / 510
+  // = 2.9608
+  return (avgAdc / 4096.0f) * 3.6f * (1510.0f / 510.0f);
 }
-float avgAdc = adcSum / 4.0f;
-// 3. Immediately turn OFF voltage divider (P0.14 HIGH = OFF, 0 uA leak)
-digitalWrite(VBAT_ENABLE, HIGH);
-// XIAO nRF52840 divider ratio is 1M / (1M + 510k) -> multiplier = 1510 / 510 = 2.9608
-return (avgAdc / 4096.0f) * 3.6f * (1510.0f / 510.0f);
-}
+
 // ============================================================================
 // 7. SETUP & DRIFT-FREE MAIN LOOP
 // ============================================================================
 void setup() {
-loopTaskHandle = xTaskGetCurrentTaskHandle();
-// Configure D3 (P0.29) with internal pull-up
-pinMode(DEBUG_PIN, INPUT_PULLUP);
-delay(2);
-if (digitalRead(DEBUG_PIN) == LOW) {
-enterDebugMode(true);
-} else {
-NRF_UART0->ENABLE = 0;
-// SAFETY BOOT WINDOW: Flashes Red LED for 20 seconds on startup
-pinMode(LED_RED, OUTPUT);
-for (int i = 0; i < 40; i++) {
-digitalWrite(LED_RED, LOW);  delay(250);
-digitalWrite(LED_RED, HIGH); delay(250);
-}
-armZeroPowerSenseWake();
-}
-// Optimize Power Rails & Peripherals (32.768 kHz LFXO remains active in Low Power)
-NRF_POWER->DCDCEN = 1;
-NRF_POWER->TASKS_LOWPWR = 1;
-sd_power_mode_set(NRF_POWER_MODE_LOWPWR);
-shutdownOnboardFlash();
-disableAllUnusedPins();
-setupBLE();
-// Anchor the drift-free 60-second schedule right before entering loop()
-nextWakeMs = millis();
+  loopTaskHandle = xTaskGetCurrentTaskHandle();
+  // Configure D3 (P0.29) with internal pull-up
+  pinMode(DEBUG_PIN, INPUT_PULLUP);
+  delay(2);
+  if (digitalRead(DEBUG_PIN) == LOW) {
+    enterDebugMode(true);
+  } else {
+    NRF_UART0->ENABLE = 0;
+    // SAFETY BOOT WINDOW: Flashes Red LED for 20 seconds on startup
+    pinMode(LED_RED, OUTPUT);
+    for (int i = 0; i < 40; i++) {
+      digitalWrite(LED_RED, LOW);
+      delay(250);
+      digitalWrite(LED_RED, HIGH);
+      delay(250);
+    }
+    armZeroPowerSenseWake();
+  }
+  // Optimize Power Rails & Peripherals (32.768 kHz LFXO remains active in Low
+  // Power)
+  NRF_POWER->DCDCEN = 1;
+  NRF_POWER->TASKS_LOWPWR = 1;
+  sd_power_mode_set(NRF_POWER_MODE_LOWPWR);
+  shutdownOnboardFlash();
+  disableAllUnusedPins();
+  setupBLE();
+  // Anchor the drift-free 60-second schedule right before entering loop()
+  nextWakeMs = millis();
 }
 void loop() {
-// Advance target wake timestamp by exactly 60,000 ms
-nextWakeMs += SAMPLE_INTERVAL_MS;
-// Check if debug jumper state changed
-bool jumperGrounded = (digitalRead(DEBUG_PIN) == LOW);
-if ((jumperGrounded || debugWoke) && !debugEnabled) {
-enterDebugMode(false);
-nextWakeMs = millis() + SAMPLE_INTERVAL_MS;
-} else if (!jumperGrounded && debugEnabled) {
-exitDebugMode();
-}
-// 1. Burst-sample dual NTC probes (with D2 half-bias), calculate R_dev, and sample VBAT
-uint32_t sampleTimestampMs = millis();
-SensorPayload payload;
-measureNtcBurst(payload.ambTemp, payload.dbpTemp);
-updateDbpDerivative(payload.dbpTemp, sampleTimestampMs);
-payload.rDev = rDevValid ? latestR_dev : NAN;
-payload.batteryVoltage = readBatteryVoltage();
-if (debugEnabled) {
-Serial.print("[");
-Serial.print(sampleTimestampMs / 1000.0f, 3);
-Serial.print("s] AMB: ");
-Serial.print(payload.ambTemp, 2);
-Serial.print(" C | DBP: ");
-Serial.print(payload.dbpTemp, 2);
-Serial.print(" C | R_dev: ");
-if (rDevValid) {
-Serial.print(payload.rDev, 4);
-Serial.print(" C/min");
-} else {
-Serial.print("WAIT (");
-Serial.print(dbpCount);
-Serial.print("/3)");
-}
-Serial.print(" | VBAT: ");
-Serial.print(payload.batteryVoltage, 3);
-Serial.println(" V");
-}
-// Write 16-byte struct (AMB + DBP + R_dev + VBAT) to GATT Characteristic
-dataChar.write(&payload, sizeof(payload));
-// If a device connects during advertising, stall deep sleep
-if (isConnected) {
-while (isConnected) {
-digitalWrite(LED_RED, LOW);  delay(10);
-digitalWrite(LED_RED, HIGH); delay(90);
-}
-}
-// 2. Transmit brief 500ms connection window beacon
-Bluefruit.Advertising.start(0);
-delay(500);
-if (isConnected) {
-while (isConnected) {
-digitalWrite(LED_RED, LOW);  delay(10);
-digitalWrite(LED_RED, HIGH); delay(90);
-}
-}
-// 3. Stop advertising cleanly
-Bluefruit.Advertising.stop();
-// 4. Fire indicator LED flash
-digitalWrite(LED_RED, LOW);  delay(20);
-digitalWrite(LED_RED, HIGH);
-// 5. Drift-Free System ON Low-Power Sleep until nextWakeMs
-// Sleeps in FreeRTOS tickless idle (0 uA overhead), waking immediately on D3 notification
-int32_t sleepDuration = (int32_t)(nextWakeMs - millis());
-if (sleepDuration > 0) {
-ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS((uint32_t)sleepDuration));
-} else {
-// If a BLE session lasted >60s, fast-forward nextWakeMs to stay aligned
-while ((int32_t)(nextWakeMs - millis()) <= 0) {
-nextWakeMs += SAMPLE_INTERVAL_MS;
-}
-}
+  // Advance target wake timestamp by exactly 60,000 ms
+  nextWakeMs += SAMPLE_INTERVAL_MS;
+  // Check if debug jumper state changed
+  bool jumperGrounded = (digitalRead(DEBUG_PIN) == LOW);
+  if ((jumperGrounded || debugWoke) && !debugEnabled) {
+    enterDebugMode(false);
+    nextWakeMs = millis() + SAMPLE_INTERVAL_MS;
+  } else if (!jumperGrounded && debugEnabled) {
+    exitDebugMode();
+  }
+  // 1. Burst-sample dual NTC probes (with D2 half-bias), calculate R_dev, and
+  // sample VBAT
+  uint32_t sampleTimestampMs = millis();
+  SensorPayload payload;
+  measureNtcBurst(payload.ambTemp, payload.dbpTemp);
+  updateDbpDerivative(payload.dbpTemp, sampleTimestampMs);
+  payload.rDev = rDevValid ? latestR_dev : NAN;
+  payload.batteryVoltage = readBatteryVoltage();
+  if (debugEnabled) {
+    Serial.print("[");
+    Serial.print(sampleTimestampMs / 1000.0f, 3);
+    Serial.print("s] AMB: ");
+    Serial.print(payload.ambTemp, 2);
+    Serial.print(" C | DBP: ");
+    Serial.print(payload.dbpTemp, 2);
+    Serial.print(" C | R_dev: ");
+    if (rDevValid) {
+      Serial.print(payload.rDev, 4);
+      Serial.print(" C/min");
+    } else {
+      Serial.print("WAIT (");
+      Serial.print(dbpCount);
+      Serial.print("/3)");
+    }
+    Serial.print(" | VBAT: ");
+    Serial.print(payload.batteryVoltage, 3);
+    Serial.println(" V");
+  }
+  // Write 16-byte struct (AMB + DBP + R_dev + VBAT) to GATT Characteristic
+  dataChar.write(&payload, sizeof(payload));
+  // If a device connects during advertising, stall deep sleep
+  if (isConnected) {
+    while (isConnected) {
+      digitalWrite(LED_RED, LOW);
+      delay(10);
+      digitalWrite(LED_RED, HIGH);
+      delay(90);
+    }
+  }
+  // 2. Transmit brief 500ms connection window beacon
+  Bluefruit.Advertising.start(0);
+  delay(500);
+  if (isConnected) {
+    while (isConnected) {
+      digitalWrite(LED_RED, LOW);
+      delay(10);
+      digitalWrite(LED_RED, HIGH);
+      delay(90);
+    }
+  }
+  // 3. Stop advertising cleanly
+  Bluefruit.Advertising.stop();
+  // 4. Fire indicator LED flash
+  digitalWrite(LED_RED, LOW);
+  delay(20);
+  digitalWrite(LED_RED, HIGH);
+  // 5. Drift-Free System ON Low-Power Sleep until nextWakeMs
+  // Sleeps in FreeRTOS tickless idle (0 uA overhead), waking immediately on D3
+  // notification
+  int32_t sleepDuration = (int32_t)(nextWakeMs - millis());
+  if (sleepDuration > 0) {
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS((uint32_t)sleepDuration));
+  } else {
+    // If a BLE session lasted >60s, fast-forward nextWakeMs to stay aligned
+    while ((int32_t)(nextWakeMs - millis()) <= 0) {
+      nextWakeMs += SAMPLE_INTERVAL_MS;
+    }
+  }
 }
