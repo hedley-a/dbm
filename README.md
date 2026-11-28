@@ -33,10 +33,10 @@ Seed XIAO Nordic Semiconductor NRF52840 processor module.
 Integrated Bluetooth [BLE]
 - Operable in micropower mode
 - Up to three stainless steel probe temperature sensors: NTC thermistors  
-- SHT41: ambient temperature sensor
+- optional SHT41: ambient temperature/humidity sensor
 - ABS box
 - 2 AAA Lithium iron disulphide cells and holder
-- Approx £35 as hand built prototype, maybe cheaper in quantity.
+- Approx £35 as hand built prototype, cheaper in quantity.
 
 #### Example sensor allocation
 | Sensor                    | Bits | Integer Range | True Value Range              |Notes                      |
@@ -51,41 +51,40 @@ Integrated Bluetooth [BLE]
 #### Derived parameters (rate of temperature change) 
 The Joyce study used one sensor reduce equipment cost.  
 Rate of change analysis was carried out post data recovery to identify occupancy events.  
-
-I propose that:    
-We use at least two sensors (in our case adds mimimal cost)  
-We consider applying the Joyce rate of change equations within the logging process; 
-R-values and Z-values would be calcualted and stored present in the downloaded data
-- to the absolute den temperature 
-- to the difference between den and ambient reference.   
+    
+We use two sensors (in our case adds mimimal cost)  
+Apply the Joyce rate of change equation(s) to the temperature data during the logging process; 
+'Event Flags' when Z crosses user defined thresholds - allows field assessment of occupancy.
 
 ### Logger health checks
-- Battery voltage will be sampled at 1 minute intervals and daily max/min logged (2 bytes)
-- The internal humidity will like-wise be max/min logged (2 bytes) Why? **Leak detection!**    
+- Battery voltage will be sampled and daily max/min logged (2 bytes)
+- The internal humidity **may** be max/min logged (2 bytes) Why? **Leak detection!**    
  
 ### Recommendations
- Differential temperature storage is the key to sdata efficiently.
+ Differential temperature storage is the key to data efficiently.
 - Continuous logging provides sufficient storage duration whilst simplifying software.
 - There is a risk with triggering that events are missed or spurious data recorded.
 - **'Confidence factor'** Derived from of change of temperature and absolute difference coded with care.
-- Temperature analysis to determine box occupancy may become unreliable during periods of high ambient temperature.   
-### Risks
+- Temperature analysis to determine box occupancy may become unreliable during periods of high ambient temperature.
+-    
+### Progress update 28/11/26
 - nRF52 development kit for debugging / programming  - working, tested
-- Plenty of boiler-plate code and the device is IMO *'just right for the job'*
-- 'Hello world' BLE (bluetooth low energy) connection with Nordic smartphone APP - tested
-- IANAE but with a bit of help (not all, hopefully from AI) this project should be do-able.
+- Probes deployed inside loan box together with heater to simulate P.M. good data recovered.
+- Low power code written (thanks to some AI help) teste 9uA average consumption 
+- BLE connectivity and interface evaluated. Not yet refined to production standard.
 
-### Design constraints:
-- **EEPROM memory** is cheap, low power, easy to integrate, limited capacity.  
-- EEPROM requires remote download - adds to design complexity but advantage for users.
-- In principle 8*512KBit EEPROMS could be addressed by one nRF52 device (4KBit of memory). 
--**Lithium/Iron Disulfide battery** (AAA Size * 2)
-- 1 Ah capacity 1.4 Watt/hours * 2  - 2.4 Watt/hours
-- Stable voltage matched to nRF52 and memory modules
-- Predicted life 3-4 years
+### Lithium/Iron Disulfide battery
+- (AAA Size * 2) - 2.4 Watt/hours
+- Stable voltage matched to nRF52
+- Predicted life 4-6 years depents mostly on user interaction!
+- Charge protection FET (if USB connnected to XIAO).
+- Reverse Voltage protection designed into holders.
+
+### PCB deployment 
+- Custom PCB with the handful of components required 
    
 ### Deployment:
-Two 3 mm holes drilled into the base of the box on either side of one internal nest-box baffle
+one 5 mm hole drilled into the base of the box adjacent to internal nest-box baffle
 Probe/logger assembly robust, simple to deploy and service.  
 Data - over one year of storage - download by Bluetooth 
 
