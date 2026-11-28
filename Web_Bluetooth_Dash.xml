@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>XIAO Logger Reader</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 520px; margin: 24px auto; padding: 0 16px; background: #f6f8fa; color: #1f2328; }
+    h1 { font-size: 1.4rem; margin-bottom: 8px; }
+    button { width: 100%; padding: 14px; font-size: 1.05rem; font-weight: 600; border: none; border-radius: 10px; cursor: pointer; margin-bottom: 12px; }
+    #connectBtn { background: #0969da; color: #fff; }
+    #connectBtn:disabled { background: #8c959f; }
+    #csvBtn { background: #1a7f37; color: #fff; display: none; }
+    .status { font-size: 0.9rem; color: #57606a; margin-bottom: 16px; padding: 10px; background: #fff; border-radius: 8px; border: 1px solid #d0d7de; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+    .card { background: #fff; padding: 14px; border-radius: 10px; border: 1px solid #d0d7de; }
+    .label { font-size: 0.8rem; color: #57606a; text-transform: uppercase; letter-spacing: 0.04em; }
+    .val { font-size: 1.6rem; font-weight: 700; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; font-size: 0.85rem; border-radius: 8px; overflow: hidden; }
+    th, td { padding: 8px; border-bottom: 1px solid #d0d7de; text-align: left; }
+  </style>
+</head>
+<body>
+  <h1>XIAO Temperature Logger</h1>
+  <button id="connectBtn">Connect &amp; Read Logger</button>
+  <button id="csvBtn">Download CSV</button>
+  <div class="status" id="status">Ready. Tap Connect and wait up to 60s for the next wakeup tick.</div>
+
+  <div class="grid">
+    <div class="card"><div class="label">Ambient Temp</div><div class="val" id="amb">-- °C</div></div>
+    <div class="card"><div class="label">DBP Temp</div><div class="val" id="dbp">-- °C</div></div>
+    <div class="card"><div class="label">Rate (R_dev)</div><div class="val" id="rdev">-- °C/m</div></div>
+    <div class="card"><div class="label">Battery</div><div class="val" id="vbat">-- V</div></div>
+  </div>
+
+  <table id="logTable" style="display:none;">
+    <thead><tr><th>Time</th><th>AMB (°C)</th><th>DBP (°C)</th><th>R_dev</th><th>VBAT (V)</th></tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <script>
+    const SERVICE_UUID = 0x1234;
+    const CHAR_UUID = 0x5678;
+    const rows = [];
+
+    const connectBtn = document.getElementById('connectBtn');
+    const csvBtn = document.getElementById('csvBtn');
+    const statusEl = document.getElementById('status');
+
+    function unpackPayload(dataView) {
+      // Unpack 4 little-endian IEEE-754 floats (16 bytes total)
+      const amb = dataView.getFloat32(0, true);
+      const dbp = dataView.getFloat32(4, true);
+      const rdev = dataView.getFloat32(8, true);
+      const vbat = dataView.getFloat32(12, true);
+
+      document.getElementById('amb').textContent = `${amb.toFixed(2)} °C`;
+      document.getElementById('dbp').textContent = `${dbp.toFixed(2)} °C`;
+      document.getElementById('rdev').textContent = Number.isNaN(rdev) ? 'WAIT (<3m)' : `${rdev.toFixed(4)} °C/m`;
+      document.getElementById('vbat').textContent = `${vbat.toFixed(3)} V`;
+
+      const now = new Date().toLocaleTimeString();
+      rows.push([new Date().toISOString(), amb.toFixed(3), dbp.toFixed(3), Number.isNaN(rdev) ? '' : rdev.toFixed(5), vbat.toFixed(3)]);
+
+      const tbody = document.querySelector('#logTable tbody');
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${now}</td><td>${amb.toFixed(2)}</td><td>${dbp.toFixed(2)}</td><td>${Number.isNaN(rdev) ? 'WAIT' : rdev.toFixed(4)}</td><td>${vbat.toFixed(3)}</td>`;
+      tbody.prepend(tr);
+
+      document.getElementById('logTable').style.display = 'table';
+      csvBtn.style.display = 'block';
+    }
+
+    connectBtn.addEventListener('click', async () => {
+      try {
+        connectBtn.disabled = true;
+        statusEl.textContent = 'Scanning for XIAO_Logger (wakes every 60s)...';
+
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ name: 'XIAO_Logger' }],
+          optionalServices: [SERVICE_UUID]
+        });
+
+        device.addEventListener('gattserverdisconnected', () => {
+          statusEl.textContent = 'Disconnected (XIAO returned to power-save sleep).';
+          connectBtn.disabled = false;
+        });
+
+        statusEl.textContent = 'Connecting & authenticating...';
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        const char = await service.getCharacteristic(CHAR_UUID);
+
+        // 1. Read immediate snapshot (triggers OS passkey prompt on first pair)
+        const initialVal = await char.readValue();
+        unpackPayload(initialVal);
+        statusEl.textContent = 'Reading received! Listening for updates until logger sleeps...';
+
+        // 2. Also listen for notifications (for Debug Mode live updates)
+        await char.startNotifications();
+        char.addEventListener('characteristicvaluechanged', (e) => {
+          unpackPayload(e.target.value);
+          statusEl.textContent = `Updated at ${new Date().toLocaleTimeString()}`;
+        });
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
+        connectBtn.disabled = false;
+      }
+    });
+
+    csvBtn.addEventListener('click', () => {
+      const csv = 'Timestamp,AmbTemp_C,DbpTemp_C,R_dev_C_min,Battery_V\n' + rows.map(r => r.join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `xiao_log_${new Date().toISOString().slice(0,10)}.csv`;
+      a.click();
+    });
+  </script>
+</body>
+</html>
