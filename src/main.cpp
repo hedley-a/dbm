@@ -17,7 +17,7 @@
 //                       // setup() & drift-free FreeRTOS tickless sleep main loop
 // ============================================================================
 
-// 16:18 02/12/26 commit to GitHub:
+
 
 // ============================================================================
 // GLOBAL VARIABLE DEFINITIONS (Single source of truth)
