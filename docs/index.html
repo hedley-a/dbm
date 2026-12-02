@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>XIAO Environmental &amp; DBP Logger</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * {
+      box-sizing: border-box;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 540px;
+      margin-inline: auto;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: 1.2rem;
+      margin: 0;
+    }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #334155;
+    }
+    .badge.connected { background: rgba(34, 197, 94, 0.2); color: var(--ok); }
+    .badge.warning { background: rgba(245, 158, 11, 0.2); color: var(--warn); }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    button {
+      background: var(--accent);
+      color: #0f172a;
+      border: none;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button.secondary { background: #334155; color: var(--text); }
+    button.danger { background: var(--err); color: white; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .card { background: var(--card); padding: 14px; border-radius: 12px; }
+    .label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .value { font-size: 1.6rem; font-weight: 700; margin-top: 4px; }
+    .unit { font-size: 0.9rem; color: var(--muted); font-weight: 400; }
+    .log {
+      margin-top: 16px;
+      background: #020617;
+      border-radius: 10px;
+      padding: 10px;
+      font-family: monospace;
+      font-size: 0.78rem;
+      color: #cbd5e1;
+      height: 140px;
+      overflow-y: auto;
+    }
+    dialog {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 20px;
+      width: 90%;
+      max-width: 340px;
+    }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.7); }
+    input {
+      width: 100%;
+      padding: 10px;
+      margin: 12px 0;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: white;
+      font-size: 1.1rem;
+      letter-spacing: 0.2em;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="devTitle">XIAO Logger</h1>
+    <span id="statusBadge" class="badge">Disconnected</span>
+  </header>
+
+  <div class="controls">
+    <button id="btnConnect">Connect Logger</button>
+    <button id="btnExtend" class="secondary" disabled>+5 Min Session</button>
+    <button id="btnForget" class="secondary" disabled>Forget Passcode</button>
+    <button id="btnDisconnect" class="danger" disabled>Disconnect</button>
+  </div>
+
+  <div class="grid">
+    <div class="card"><div class="label">Ambient NTC</div><div class="value" id="valAmb">-- <span class="unit">°C</span></div></div>
+    <div class="card"><div class="label">DBP NTC</div><div class="value" id="valDbp">-- <span class="unit">°C</span></div></div>
+    <div class="card"><div class="label">Rate (dT/dt)</div><div class="value" id="valRdev">-- <span class="unit">°C/m</span></div></div>
+    <div class="card"><div class="label">Battery (VBAT)</div><div class="value" id="valVbat">-- <span class="unit">V</span></div></div>
+    <div class="card"><div class="label">Enclosure Temp</div><div class="value" id="valShtT">-- <span class="unit">°C</span></div></div>
+    <div class="card"><div class="label">Enclosure RH</div><div class="value" id="valShtH">-- <span class="unit">%</span></div></div>
+  </div>
+
+  <div class="log" id="logBox"></div>
+
+  <!-- First-Time Passcode Modal -->
+  <dialog id="passDialog">
+    <form method="dialog" id="passForm">
+      <strong>Enter 6-Digit Logger Passcode</strong>
+      <p style="font-size:0.85rem; color:var(--muted); margin:6px 0 0;">Saved locally for automatic authentication on future reconnects.</p>
+      <input type="password" id="passInput" maxlength="6" minlength="6" placeholder="123456" required />
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button type="button" class="secondary" id="passCancel">Cancel</button>
+        <button type="submit">Authenticate</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    // 16-bit UUIDs expanded to standard Bluetooth Base UUID
+    const UUID_SERVICE = 0x1234;
+    const UUID_DATA = 0x5678;
+    const UUID_AUTH = 0x5679;
+    const UUID_CTRL = 0x567A;
+
+    const CMD_EXTEND_5MIN = 0x01;
+    const STATUS_WARN_1MIN = 0x02;
+    const CMD_SYNC_TIME = 0x04;
+
+    let bleDevice = null;
+    let chars = {};
+
+    const $ = (id) => document.getElementById(id);
+
+    function log(msg) {
+      const box = $('logBox');
+      const ts = new Date().toLocaleTimeString();
+      box.innerHTML += `[${ts}] ${msg}<br>`;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function setConnectedUI(connected, name = 'XIAO Logger') {
+      $('devTitle').textContent = name;
+      $('statusBadge').textContent = connected ? 'Connected' : 'Disconnected';
+      $('statusBadge').className = connected ? 'badge connected' : 'badge';
+      $('btnConnect').disabled = connected;
+      $('btnExtend').disabled = !connected;
+      $('btnForget').disabled = !connected;
+      $('btnDisconnect').disabled = !connected;
+    }
+
+    function promptForPasscode() {
+      return new Promise((resolve) => {
+        const dlg = $('passDialog');
+        const inp = $('passInput');
+        inp.value = '';
+        dlg.showModal();
+
+        const onSubmit = (e) => {
+          e.preventDefault();
+          cleanup();
+          dlg.close();
+          resolve(inp.value);
+        };
+        const onCancel = () => {
+          cleanup();
+          dlg.close();
+          resolve(null);
+        };
+        const cleanup = () => {
+          $('passForm').removeEventListener('submit', onSubmit);
+          $('passCancel').removeEventListener('click', onCancel);
+        };
+        $('passForm').addEventListener('submit', onSubmit);
+        $('passCancel').addEventListener('click', onCancel);
+      });
+    }
+
+    async function authenticateAndSync(deviceId) {
+      const storageKey = `xiao_pass_${deviceId}`;
+      let pass = localStorage.getItem(storageKey);
+      let fromPrompt = false;
+
+      if (!pass || pass.length !== 6) {
+        pass = await promptForPasscode();
+        if (!pass || pass.length !== 6) {
+          log('Auth cancelled.');
+          bleDevice.gatt.disconnect();
+          return;
+        }
+        fromPrompt = true;
+      } else {
+        log('Auto-authenticating with saved passcode...');
+      }
+
+      // Write 6 ASCII bytes to authChar (0x5679)
+      const encoder = new TextEncoder();
+      await chars.auth.writeValueWithResponse(encoder.encode(pass));
+      localStorage.setItem(storageKey, pass);
+      log(fromPrompt ? 'Passcode accepted & saved.' : 'Auto-authentication sent.');
+
+      // Sync UTC Epoch: [0x04] + [uint32_t little-endian seconds]
+      const utcEpoch = Math.floor(Date.now() / 1000);
+      const syncBuf = new ArrayBuffer(5);
+      const view = new DataView(syncBuf);
+      view.setUint8(0, CMD_SYNC_TIME);
+      view.setUint32(1, utcEpoch, true); // little-endian for nRF52
+      await chars.ctrl.writeValueWithResponse(syncBuf);
+      log(`Synced UTC Epoch: ${utcEpoch} (${new Date(utcEpoch * 1000).toISOString()})`);
+    }
+
+    function parseSensorPayload(dataView) {
+      if (dataView.byteLength < 24) return;
+      const ambTemp = dataView.getFloat32(0, true);
+      const dbpTemp = dataView.getFloat32(4, true);
+      const rDev = dataView.getFloat32(8, true);
+      const vbat = dataView.getFloat32(12, true);
+      const shtTemp = dataView.getFloat32(16, true);
+      const shtHumid = dataView.getFloat32(20, true);
+
+      $('valAmb').innerHTML = `${ambTemp > -90 ? ambTemp.toFixed(2) : 'ERR'} <span class="unit">°C</span>`;
+      $('valDbp').innerHTML = `${dbpTemp > -90 ? dbpTemp.toFixed(2) : 'ERR'} <span class="unit">°C</span>`;
+      $('valRdev').innerHTML = `${!Number.isNaN(rDev) ? rDev.toFixed(3) : 'WAIT'} <span class="unit">°C/m</span>`;
+      $('valVbat').innerHTML = `${vbat.toFixed(3)} <span class="unit">V</span>`;
+      $('valShtT').innerHTML = `${!Number.isNaN(shtTemp) ? shtTemp.toFixed(1) : '--'} <span class="unit">°C</span>`;
+      $('valShtH').innerHTML = `${!Number.isNaN(shtHumid) ? shtHumid.toFixed(1) : '--'} <span class="unit">%</span>`;
+    }
+
+    async function connectLogger() {
+      try {
+        log('Scanning for Logger (750ms beacon window)...');
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [{
+            services: [UUID_SERVICE]
+          }]
+        });
+
+        bleDevice.addEventListener('gattserverdisconnected', () => {
+          log('Disconnected from logger.');
+          setConnectedUI(false);
+        });
+
+        log(`Connecting to ${bleDevice.name || 'Logger'}...`);
+        const server = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(UUID_SERVICE);
+
+        chars.data = await service.getCharacteristic(UUID_DATA);
+        chars.auth = await service.getCharacteristic(UUID_AUTH);
+        chars.ctrl = await service.getCharacteristic(UUID_CTRL);
+
+        setConnectedUI(true, bleDevice.name || 'XIAO Logger');
+
+        // 1. Authenticate & Sync UTC Epoch immediately (must beat 5s AUTH_TIMEOUT_MS)
+        await authenticateAndSync(bleDevice.id);
+
+		  
+        // 2. Enable Control notifications (1-min warning)
+        await chars.ctrl.startNotifications();
+        chars.ctrl.addEventListener(
+          'characteristicvaluechanged',
+          (e) => {
+            const code = e.target.value.getUint8(0);
+            if (code === STATUS_WARN_1MIN) {
+              log('WARNING: 1 minute left in BLE session!');
+              $('statusBadge').textContent = '1m Left';
+              $('statusBadge').className = 'badge warning';
+            }
+          }
+        );
+
+        // 3. Enable 5s live SensorPayload notifications
+        await chars.data.startNotifications();
+        chars.data.addEventListener(
+          'characteristicvaluechanged',
+          (e) => {
+            parseSensorPayload(e.target.value);
+            log('Received 5s telemetry update.');
+          }
+        );
+
+        // 4. Initial read so UI populates right away
+        const initialVal = await chars.data.readValue();
+        parseSensorPayload(initialVal);
+        log('Initial payload loaded. Streaming every 5s.');
+      } catch (err) {
+        log(`Error: ${err.message}`);
+        setConnectedUI(false);
+      }
+    }
+
+    $('btnConnect').addEventListener('click', connectLogger);
+
+    $('btnExtend').addEventListener('click', async () => {
+      if (!chars.ctrl) return;
+      const cmd = new Uint8Array([CMD_EXTEND_5MIN]);
+      await chars.ctrl.writeValueWithResponse(cmd);
+      $('statusBadge').textContent = 'Connected';
+      $('statusBadge').className = 'badge connected';
+      log('Session extended by +5 minutes.');
+    });
+
+    $('btnForget').addEventListener('click', () => {
+      if (!bleDevice) return;
+      localStorage.removeItem(`xiao_pass_${bleDevice.id}`);
+      log('Saved passcode cleared from browser.');
+    });
+
+    $('btnDisconnect').addEventListener('click', () => {
+      if (bleDevice && bleDevice.gatt.connected) {
+        bleDevice.gatt.disconnect();
+      }
+    });
+
+    // Register inline Service Worker for PWA support
+    if ('serviceWorker' in navigator) {
+      const swCode = [
+        "self.addEventListener('fetch', e => {",
+        "  e.respondWith(",
+        "    fetch(e.request).catch(() => caches.match(e.request))",
+        "  );",
+        "});"
+      ].join('\n');
+      const swBlob = new Blob([swCode], {
+        type: 'application/javascript'
+      });
+      const swUrl = URL.createObjectURL(swBlob);
+      navigator.serviceWorker.register(swUrl).catch(() => {});
+    }
+  </script>
+</body>
+</html>
+
+
+
+			  
