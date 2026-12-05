@@ -125,6 +125,14 @@ static void control_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t*
       Serial.print("Wall-clock synced to epoch: ");
       Serial.println(baseEpochSec);
     }
+  } else if (data[0] == CTRL_CMD_START_DWNLD && currentState == LoggerState::READ) {
+    downloadMode = (len >= 2) ? data[1] : 0; // Default to 0 (all logs)
+    bleRequestDownload = true;
+    if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
+  } else if (data[0] == CTRL_CMD_START_SETUP && currentState == LoggerState::READ) {
+    // Copy any setup bytes from &data[1] into a staging buffer here if needed
+    bleRequestSetup = true;
+    if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
   }
 }
 
@@ -191,6 +199,13 @@ void updateBlePayloadAndNotify(const SensorPayload &p) {
         Serial.println("BLE Notification pushed to phone.");
       }
     }
+  }
+}
+
+void notifyBleCommandDone() {
+  uint8_t doneByte = CTRL_STATUS_CMD_DONE;
+  if (isConnected && controlChar.notifyEnabled(activeConnHandle)) {
+    controlChar.notify(&doneByte, sizeof(doneByte));
   }
 }
 

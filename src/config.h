@@ -32,9 +32,13 @@ const char PASSCODE[]        = "123456";
 const uint8_t PASSCODE_LEN   = 6;
 
 // Control Characteristic Protocol Bytes (0x567A)
+
 #define CTRL_CMD_EXTEND_5MIN   0x01 // App -> Logger: Extend session by 5 mins (1 byte)
 #define CTRL_STATUS_WARN_1MIN  0x02 // Logger -> App: 1 minute left before disconnect (1 byte)
 #define CTRL_CMD_SYNC_TIME     0x04 // App -> Logger: 0x04 + uint32_t local Unix epoch (5 bytes)
+#define CTRL_CMD_START_DWNLD   0x05 // App -> Logger: Enter DWNLD state (0x00=All, 0x01=Since Sync)
+#define CTRL_CMD_START_SETUP   0x06 // App -> Logger: Enter SETUP state with config payload
+#define CTRL_STATUS_CMD_DONE   0x07 // Logger -> App: Notify DWNLD or SETUP complete
 
 // ============================================================================
 // 2. PIN & HARDWARE DEFINITIONS (Seeed XIAO nRF52840)
@@ -51,6 +55,17 @@ const int PIN_HALF_BIAS  = D2; // A2 / D2 (P0.28): 18k/18k midpoint reference
 // ============================================================================
 // 3. DATA STRUCTURES & ENUMS
 // ============================================================================
+
+enum class LoggerState {
+  BOOT,   // Hardware & BLE initialization
+  LOG,    // Low-power periodic sensor logging & BLE beacon bursts
+  DUMP,   // Manual switch PIN D3 closed - Serial & LEDs active
+  READ,   // Phone connected - 5s live GATT notifications
+  DWNLD,  // Active log transfer over BLE (sub-state of READ)
+  SETUP,  // Updating logging parameters over BLE (sub-state of READ)
+  ERROR   // Unrecoverable fault -> triggers NVIC_SystemReset()
+};
+
 enum LedColor {
   ALL_OFF = 0, RED_LED, GREEN_LED, BLUE_LED,
   YELLOW_LED, MAGENTA_LED, CYAN_LED, WHITE_LED
@@ -96,6 +111,14 @@ struct RegSnapshot {
 // ============================================================================
 // 4. SHARED GLOBALS (Defined in main.cpp)
 // ============================================================================
+extern LoggerState currentState;
+extern volatile bool bleRequestDownload;
+extern volatile uint8_t downloadMode; // 0 = all logs, 1 = since last sync
+extern volatile bool bleRequestSetup;
+extern volatile bool bleTransferDone;
+extern volatile bool systemFault;
+
+
 extern SensorPayload payload;
 extern DailyStats dailyStats;
 
@@ -142,6 +165,7 @@ void handleDumpPinState();
 void setupBLE();
 void updateBlePayloadAndNotify(const SensorPayload &p);
 void manageBleAdvertisingAndSession();
+void notifyBleCommandDone();
 
 void setLed(LedColor colour);
 void registerSnapshot(int snapshotId, uint32_t timestamp);
