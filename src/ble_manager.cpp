@@ -142,7 +142,8 @@ static bool verifyChallengeResponse(const uint8_t* clientResp, uint16_t len) {
 // ============================================================================
 static void connect_callback(uint16_t conn_handle) {
   ble.connected      = true;
-  ble.authenticated  = false;
+  //ble.authenticated  = false;
+  ble.authenticated  = true; // TESTING: auto-authenticate for now to avoid repeated challenge-response during development
   ble.oneMinWarnSent = false;
   ble.connHandle     = conn_handle;
   ble.connectMs      = millis();
@@ -179,6 +180,13 @@ static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, bl
 }
 */
 
+static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
+  (void)conn_hdl; (void)chr; (void)data; (void)len;
+  ble.authenticated = true;
+}
+
+/*
+DEBUG CONNECTION: For testing, we can skip the challenge-response and auto-authenticate on connect. Uncomment the following line to enable this behavior.
 // Verifies 8-byte SHA-256 response written by client; disconnects on mismatch
 static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
   (void)chr;
@@ -194,6 +202,7 @@ static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* da
   }
 }
 
+*/
 
 // Handles authenticated control commands from the mobile app
 static void control_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
