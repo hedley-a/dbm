@@ -2,13 +2,20 @@
 #include <Adafruit_LittleFS.h>
 #include "config.h"
 
+// ============================================================================
+// BLE GATT SERVICE & CHARACTERISTICS
+// ============================================================================
 static BLEService loggerService        = BLEService(0x1234);
-static BLECharacteristic dataChar    = BLECharacteristic(0x5678);
-static BLECharacteristic authChar    = BLECharacteristic(0x5679);
-static BLECharacteristic controlChar = BLECharacteristic(0x567A);
+static BLECharacteristic dataChar    = BLECharacteristic(0x5678); // Read + Notify (SensorPayload)
+static BLECharacteristic authChar    = BLECharacteristic(0x5679); // Read (8B Nonce) + Write (8B Hash)
+static BLECharacteristic controlChar = BLECharacteristic(0x567A); // Write + Notify (Opcodes)
 
 static char deviceName[20] = "Logger-0000";
+static uint8_t currentNonce[AUTH_NONCE_LEN] = {0};
 
+// ============================================================================
+// DEVICE IDENTITY & CRYPTO CHALLENGE HELPERS
+// ============================================================================
 static void loadDeviceName() {
   uint16_t shortId = (uint16_t)(NRF_FICR->DEVICEID[0] & 0xFFFF);
   snprintf(deviceName, sizeof(deviceName), "Logger-%04X", shortId);
@@ -17,156 +24,256 @@ static void loadDeviceName() {
   Adafruit_LittleFS_Namespace::File f = InternalFS.open("/name.txt", Adafruit_LittleFS_Namespace::FILE_O_READ);
   if (f) {
     size_t len = f.readBytes(deviceName, sizeof(deviceName) - 1);
-    if (len > 0) {
-      deviceName[len] = '\0';
-    }
+    if (len > 0) deviceName[len] = '\0';
     f.close();
   }
 }
 
-static uint8_t getBondedClientCount() {
-  uint8_t count = 0;
-  Adafruit_LittleFS_Namespace::File dir = InternalFS.open("/adafruit/bond_prph");
-  if (dir && dir.isDirectory()) {
-    while (Adafruit_LittleFS_Namespace::File entry = dir.openNextFile()) {
-      if (!entry.isDirectory()) count++;
-      entry.close();
-    }
-    dir.close();
+// Generates 8 hardware-RNG bytes via SoftDevice and loads them into authChar
+static void generateAndPublishNonce() {
+  uint8_t bytesAvailable = 0;
+  uint32_t waitStart = millis();
+
+  // SoftDevice RNG pool refills continuously; wait briefly if pool is momentarily empty
+  while (bytesAvailable < AUTH_NONCE_LEN && (millis() - waitStart < 50)) {
+    sd_rand_application_bytes_available_get(&bytesAvailable);
   }
-  return count;
+
+  if (bytesAvailable >= AUTH_NONCE_LEN) {
+    sd_rand_application_vector_get(currentNonce, AUTH_NONCE_LEN);
+  } else {
+    // Fallback entropy mix if RNG pool was drained
+    uint32_t t = micros() ^ NRF_FICR->DEVICEID[1];
+    memcpy(currentNonce, &t, 4);
+    t = millis() ^ NRF_FICR->DEVICEID[0];
+    memcpy(currentNonce + 4, &t, 4);
+  }
+
+  authChar.write(currentNonce, AUTH_NONCE_LEN);
 }
 
-static bool isPeerBonded(uint16_t conn_handle) {
-  BLEConnection* conn = Bluefruit.Connection(conn_handle);
-  if (!conn) return false;
-  ble_gap_addr_t peerAddr = conn->getPeerAddr();
-  bond_keys_t bkeys;
-  return bond_load_keys(BLE_GAP_ROLE_PERIPH, &peerAddr, &bkeys);
+// ============================================================================
+// STANDALONE SHA-256 (FIPS 180-4) FOR 8-BYTE CHALLENGE-RESPONSE
+// ============================================================================
+static void computeSha256(const uint8_t* data, size_t len, uint8_t outHash[32]) {
+  static constexpr uint32_t K[64] = {
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  };
+  auto rotr = [](uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); };
+
+  uint32_t h[8] = {
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+  };
+
+  // Message padding fits easily in 128 bytes (8B nonce + <=64B fleet secret + 9B pad)
+  uint8_t block[128] = {0};
+  memcpy(block, data, len);
+  block[len] = 0x80;
+  size_t totalBytes = ((len + 8) / 64 + 1) * 64;
+  uint64_t bitLen = (uint64_t)len * 8;
+  for (int i = 0; i < 8; i++) {
+    block[totalBytes - 1 - i] = (uint8_t)(bitLen >> (i * 8));
+  }
+
+  for (size_t offset = 0; offset < totalBytes; offset += 64) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++) {
+      w[i] = ((uint32_t)block[offset + i * 4] << 24) | ((uint32_t)block[offset + i * 4 + 1] << 16) |
+             ((uint32_t)block[offset + i * 4 + 2] << 8) | (uint32_t)block[offset + i * 4 + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+      uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+      uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; i++) {
+      uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      uint32_t ch = (e & f) ^ ((~e) & g);
+      uint32_t temp1 = hh + S1 + ch + K[i] + w[i];
+      uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+      uint32_t temp2 = S0 + maj;
+      hh = g; g = f; f = e; e = d + temp1;
+      d = c; c = b; b = a; a = temp1 + temp2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+  }
+
+  for (int i = 0; i < 8; i++) {
+    outHash[i * 4]     = (uint8_t)(h[i] >> 24);
+    outHash[i * 4 + 1] = (uint8_t)(h[i] >> 16);
+    outHash[i * 4 + 2] = (uint8_t)(h[i] >> 8);
+    outHash[i * 4 + 3] = (uint8_t)(h[i]);
+  }
 }
 
+// Computes SHA-256(currentNonce || FLEET_SECRET) and compares first 8 bytes
+static bool verifyChallengeResponse(const uint8_t* clientResp, uint16_t len) {
+  if (len != AUTH_RESP_LEN) return false;
+
+  uint8_t msg[AUTH_NONCE_LEN + FLEET_SECRET_LEN];
+  memcpy(msg, currentNonce, AUTH_NONCE_LEN);
+  memcpy(msg + AUTH_NONCE_LEN, FLEET_SECRET, FLEET_SECRET_LEN);
+
+  uint8_t fullHash[32];
+  computeSha256(msg, sizeof(msg), fullHash);
+
+  // Constant-time comparison of the 8-byte response
+  uint8_t diff = 0;
+  for (uint8_t i = 0; i < AUTH_RESP_LEN; i++) {
+    diff |= (fullHash[i] ^ clientResp[i]);
+  }
+  return (diff == 0);
+}
+
+// ============================================================================
+// SOFTDEVICE GAP & GATT CALLBACKS
+// ============================================================================
 static void connect_callback(uint16_t conn_handle) {
-  if (!dumpEnabled && getBondedClientCount() >= MAX_ALLOWED_CLIENTS) {
-    if (!isPeerBonded(conn_handle)) {
-      Bluefruit.disconnect(conn_handle);
-      return;
-    }
-  }
+  ble.connected      = true;
+  ble.authenticated  = false;
+  ble.oneMinWarnSent = false;
+  ble.connHandle     = conn_handle;
+  ble.connectMs      = millis();
+  ble.timeoutMs      = 30000UL;
 
-  isConnected = true;
-  isAuthenticated = false;
-  oneMinWarningSent = false;
-  activeConnHandle = conn_handle;
-  connectTimestampMs = millis();
-  sessionTimeoutMs = 30000UL;
+  // Publish fresh 8-byte challenge nonce immediately upon connection
+  generateAndPublishNonce();
+
+  // Wake main loop immediately out of advertising burst or tickless sleep
   if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
-}
-
-static void secured_callback(uint16_t conn_handle) {
-  (void)conn_handle;
-  if (dumpEnabled) {
-    Serial.println("BLE Link Encrypted & Bonded.");
-  }
 }
 
 static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   (void)conn_handle;
   (void)reason;
-  isConnected = false;
-  isAuthenticated = false;
-  activeConnHandle = BLE_CONN_HANDLE_INVALID;
+  ble.connected     = false;
+  ble.authenticated = false;
+  ble.connHandle    = BLE_CONN_HANDLE_INVALID;
+  memset(currentNonce, 0, AUTH_NONCE_LEN); // Invalidate nonce on disconnect
 }
 
+// Blocks GATT reads of sensor data until challenge-response succeeds
 static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, ble_gatts_evt_read_t* req) {
   (void)chr;
   (void)req;
-  if (isAuthenticated || dumpEnabled) {
-    ble_gatts_rw_authorize_reply_params_t reply = { .type = BLE_GATTS_AUTHORIZE_TYPE_READ };
-    reply.params.read.gatt_status = BLE_GATT_STATUS_SUCCESS;
-    sd_ble_gatts_rw_authorize_reply(conn_hdl, &reply);
-  } else {
-    ble_gatts_rw_authorize_reply_params_t reply = { .type = BLE_GATTS_AUTHORIZE_TYPE_READ };
-    reply.params.read.gatt_status = BLE_GATT_STATUS_ATTERR_READ_NOT_PERMITTED;
-    sd_ble_gatts_rw_authorize_reply(conn_hdl, &reply);
-  }
+  ble_gatts_rw_authorize_reply_params_t reply = { .type = BLE_GATTS_AUTHORIZE_TYPE_READ };
+  reply.params.read.gatt_status = (ble.authenticated || sys.dumpEnabled)
+                                    ? BLE_GATT_STATUS_SUCCESS
+                                    : BLE_GATT_STATUS_ATTERR_READ_NOT_PERMITTED;
+  sd_ble_gatts_rw_authorize_reply(conn_hdl, &reply);
 }
 
+// Verifies 8-byte SHA-256 response written by client; disconnects on mismatch
 static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
   (void)chr;
-  if (len == PASSCODE_LEN && memcmp(data, PASSCODE, PASSCODE_LEN) == 0) {
-    isAuthenticated = true;
-    if (dumpEnabled) {
-      BLEConnection* conn = Bluefruit.Connection(conn_hdl);
-      if (conn) conn->requestPairing();
-    }
+  if (verifyChallengeResponse(data, len)) {
+    ble.authenticated = true;
+    // Rotate nonce immediately after successful auth so it can never be reused
+    generateAndPublishNonce();
+    if (sys.dumpEnabled) Serial.println("BLE Challenge-Response Authenticated.");
   } else {
+    if (sys.dumpEnabled) Serial.println("BLE Auth Failed -> Disconnecting.");
     Bluefruit.disconnect(conn_hdl);
   }
 }
 
+
+// Handles authenticated control commands from the mobile app
 static void control_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
   (void)conn_hdl;
   (void)chr;
-  if (!isAuthenticated || len < 1) return;
+  if (!ble.authenticated || len < 1) return;
 
-  if (data[0] == CTRL_CMD_EXTEND_5MIN) {
-    sessionTimeoutMs += 300000UL;
-    oneMinWarningSent = false;
-    if (dumpEnabled) {
-      Serial.println("BLE Session extended by +5 minutes.");
-    }
-  } else if (data[0] == CTRL_CMD_SYNC_TIME && len >= 5) {
-    uint32_t syncedEpoch;
-    memcpy(&syncedEpoch, &data[1], sizeof(uint32_t));
-    baseEpochSec = syncedEpoch;
-    baseSyncMs   = millis();
-    lastDayIndex = baseEpochSec / 86400UL;
-    if (dumpEnabled) {
-      Serial.print("Wall-clock synced to epoch: ");
-      Serial.println(baseEpochSec);
-    }
-  } else if (data[0] == CTRL_CMD_START_DWNLD && currentState == LoggerState::READ) {
-    downloadMode = (len >= 2) ? data[1] : 0; // Default to 0 (all logs)
-    bleRequestDownload = true;
-    if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
-  } else if (data[0] == CTRL_CMD_START_SETUP && currentState == LoggerState::READ) {
-    // Copy any setup bytes from &data[1] into a staging buffer here if needed
-    bleRequestSetup = true;
-    if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
+  switch (data[0]) {
+    case CTRL_CMD_EXTEND_5MIN:
+      ble.timeoutMs += 300000UL;
+      ble.oneMinWarnSent = false;
+      if (sys.dumpEnabled) Serial.println("BLE Session extended by +5 minutes.");
+      break;
+
+    case CTRL_CMD_SYNC_TIME:
+      if (len >= 5) {
+        uint32_t syncedEpoch;
+        memcpy(&syncedEpoch, &data[1], sizeof(uint32_t));
+        baseEpochSec = syncedEpoch;
+        baseSyncMs   = millis();
+        lastDayIndex = baseEpochSec / 86400UL;
+        if (sys.dumpEnabled) {
+          Serial.print("Wall-clock synced to epoch: ");
+          Serial.println(baseEpochSec);
+        }
+      }
+      break;
+
+    case CTRL_CMD_START_DWNLD:
+      if (sys.state == LoggerState::READ) {
+        sys.downloadMode = (len >= 2) ? data[1] : 0; // Default 0 = all logs
+        sys.reqDownload  = true;
+        if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
+      }
+      break;
+
+    case CTRL_CMD_START_SETUP:
+      if (sys.state == LoggerState::READ) {
+        // Copy setup bytes from &data[1] into a staging buffer here if needed
+        sys.reqSetup = true;
+        if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
+      }
+      break;
+
+    default:
+      break;
   }
 }
 
+// ============================================================================
+// PUBLIC BLE API
+// ============================================================================
 void setupBLE() {
-  if (dumpEnabled) { Serial.println("BLE 1: config..."); Serial.flush(); }
+  if (sys.dumpEnabled) { Serial.println("BLE 1: config..."); Serial.flush(); }
 
-  Bluefruit.autoConnLed(false);
+  Bluefruit.autoConnLed(false); // Disable automatic blue LED to save current
   Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
   Bluefruit.configAttrTableSize(1024);
 
-  if (dumpEnabled) { Serial.println("BLE 2: begin..."); Serial.flush(); }
+  if (sys.dumpEnabled) { Serial.println("BLE 2: begin..."); Serial.flush(); }
   Bluefruit.begin();
+  Bluefruit.Periph.clearBonds();
+  sd_power_dcdc_mode_set(NRF_POWER_DCDC_ENABLE);
   Bluefruit.setTxPower(0);
   loadDeviceName();
   Bluefruit.setName(deviceName);
 
   Bluefruit.Periph.setConnectCallback(connect_callback);
   Bluefruit.Periph.setDisconnectCallback(disconnect_callback);
-  Bluefruit.Security.setSecuredCallback(secured_callback);
+  //Bluefruit.Security.setSecuredCallback(secured_callback);
 
-  if (dumpEnabled) { Serial.println("BLE 3: service..."); Serial.flush(); }
+  if (sys.dumpEnabled) { Serial.println("BLE 3: service..."); Serial.flush(); }
   loggerService.begin();
 
-  if (dumpEnabled) { Serial.println("BLE 4: dataChar..."); Serial.flush(); }
+  if (sys.dumpEnabled) { Serial.println("BLE 4: dataChar..."); Serial.flush(); }
   dataChar.setProperties(CHR_PROPS_READ | CHR_PROPS_NOTIFY);
   dataChar.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   dataChar.setFixedLen(sizeof(SensorPayload));
   dataChar.setReadAuthorizeCallback(data_read_authorize_cb);
   dataChar.begin();
 
-  if (dumpEnabled) { Serial.println("BLE 5: authChar & controlChar..."); Serial.flush(); }
+  if (sys.dumpEnabled) { Serial.println("BLE 5: authChar & controlChar..."); Serial.flush(); }
   authChar.setProperties(CHR_PROPS_WRITE);
   authChar.setPermission(SECMODE_OPEN, SECMODE_OPEN);
-  authChar.setFixedLen(PASSCODE_LEN);
+  authChar.setFixedLen(AUTH_NONCE_LEN); // 8 bytes for both Read (nonce) and Write (response
   authChar.setWriteCallback(auth_write_cb);
   authChar.begin();
 
@@ -176,26 +283,26 @@ void setupBLE() {
   controlChar.setWriteCallback(control_write_cb);
   controlChar.begin();
 
+  // Configure advertising packet (128-bit/16-bit service UUID) + scan response (name)
   Bluefruit.Advertising.clearData();
   Bluefruit.ScanResponse.clearData();
-
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addService(loggerService);
   Bluefruit.ScanResponse.addName();
 
   Bluefruit.Advertising.restartOnDisconnect(false);
-  Bluefruit.Advertising.setInterval(32, 32);
+  Bluefruit.Advertising.setInterval(32, 32); // 20ms fast advertising interval (0.625ms units)
   Bluefruit.Advertising.setFastTimeout(3);
-  bleInitialized = true;
+  ble.initialized = true;
 }
 
 void updateBlePayloadAndNotify(const SensorPayload &p) {
   dataChar.write(&p, sizeof(p));
 
-  if (isConnected && (isAuthenticated || dumpEnabled)) {
-    if (dataChar.notifyEnabled(activeConnHandle)) {
+  if (ble.connected && (ble.authenticated || sys.dumpEnabled)) {
+    if (dataChar.notifyEnabled(ble.connHandle)) {
       dataChar.notify(&p, sizeof(p));
-      if (dumpEnabled) {
+      if (sys.dumpEnabled) {
         Serial.println("BLE Notification pushed to phone.");
       }
     }
@@ -204,65 +311,74 @@ void updateBlePayloadAndNotify(const SensorPayload &p) {
 
 void notifyBleCommandDone() {
   uint8_t doneByte = CTRL_STATUS_CMD_DONE;
-  if (isConnected && controlChar.notifyEnabled(activeConnHandle)) {
+  if (ble.connected && controlChar.notifyEnabled(ble.connHandle)) {
     controlChar.notify(&doneByte, sizeof(doneByte));
   }
 }
 
 void manageBleAdvertisingAndSession() {
-  if (!isConnected) {
+  // --------------------------------------------------------------------------
+  // BRANCH A: DISCONNECTED -> Run continuous (DUMP) or burst (LOG) advertising
+  // --------------------------------------------------------------------------
+  if (!ble.connected) {
 #ifdef DEBUG
     setLed(BLUE_LED);
 #endif
-    if (dumpEnabled) {
+    if (sys.dumpEnabled) {
       if (!Bluefruit.Advertising.isRunning()) {
-        lastAdvOk = Bluefruit.Advertising.start(0);
+        ble.lastAdvOk = Bluefruit.Advertising.start(0);
       }
-    } else if (bleSkipCycles > 0) {
-      bleSkipCycles--;
+    } else if (ble.skipCycles > 0) {
+      ble.skipCycles--; // Cooldown period after a session timeout/disconnect
     } else {
       clearFpuAndPowerDomains();
 
       registerSnapshot(2, millis());
-      lastAdvOk = Bluefruit.Advertising.start(0);
+      ulTaskNotifyTake(pdTRUE, 0); // Clear stale task notifications before starting beacon
+      ble.lastAdvOk = Bluefruit.Advertising.start(0);
       registerSnapshot(3, millis());
 
-      uint32_t advStart = millis();
-      while (!isConnected && ((int32_t)(millis() - advStart) < (int32_t)ADV_BURST_MS)) {
-        delay(20);
+      // Zero-polling sleep: wakes immediately when connect_callback fires or at 750ms
+      if (!ble.connected) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ADV_BURST_MS));
       }
 
       registerSnapshot(4, millis());
 
-      if (!isConnected) {
-        Bluefruit.Advertising.stop();
-      } else {
-        nextWakeMs = millis() + CONNECTED_INTERVAL_MS;
-      }
-      saveSnapshotsToFlash();
-    }
-    setLed(ALL_OFF);
-  } else {
-    uint32_t elapsed = millis() - connectTimestampMs;
-
-    if (!isAuthenticated && !dumpEnabled) {
-      if (elapsed > AUTH_TIMEOUT_MS) {
-        Bluefruit.disconnect(activeConnHandle);
-        bleSkipCycles = BLE_COOLDOWN;
-      }
-    } else if (!dumpEnabled) {
-      if (!oneMinWarningSent && sessionTimeoutMs > 60000UL && elapsed >= (sessionTimeoutMs - 60000UL)) {
-        uint8_t warnByte = CTRL_STATUS_WARN_1MIN;
-        if (controlChar.notifyEnabled(activeConnHandle)) {
-          controlChar.notify(&warnByte, sizeof(warnByte));
-        }
-        oneMinWarningSent = true;
-      }
-
-      if (elapsed >= sessionTimeoutMs) {
-        Bluefruit.disconnect(activeConnHandle);
-        bleSkipCycles = BLE_COOLDOWN;
-      }
-    }
-  }
+      if (!ble.connected) {
+Bluefruit.Advertising.stop();
+} else {
+nextWakeMs = millis() + CONNECTED_INTERVAL_MS;
+}
+saveSnapshotsToFlash();
+}
+setLed(ALL_OFF);
+return;
+}
+// --------------------------------------------------------------------------
+// BRANCH B: CONNECTED -> Enforce authentication & session timeouts
+// --------------------------------------------------------------------------
+if (sys.dumpEnabled) return; // No timeouts while D3 dump switch is closed
+uint32_t elapsed = millis() - ble.connectMs;
+// 1. Kick unauthenticated clients after AUTH_TIMEOUT_MS
+if (!ble.authenticated) {
+if (elapsed > AUTH_TIMEOUT_MS) {
+Bluefruit.disconnect(ble.connHandle);
+ble.skipCycles = BLE_COOLDOWN;
+}
+return;
+}
+// 2. Send 1-minute warning notification before session expires
+if (!ble.oneMinWarnSent && ble.timeoutMs > 60000UL && elapsed >= (ble.timeoutMs - 60000UL)) {
+uint8_t warnByte = CTRL_STATUS_WARN_1MIN;
+if (controlChar.notifyEnabled(ble.connHandle)) {
+controlChar.notify(&warnByte, sizeof(warnByte));
+}
+ble.oneMinWarnSent = true;
+}
+// 3. Disconnect once session timeout expires
+if (elapsed >= ble.timeoutMs) {
+Bluefruit.disconnect(ble.connHandle);
+ble.skipCycles = BLE_COOLDOWN;
+}
 }

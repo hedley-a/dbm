@@ -2,101 +2,139 @@
 
 #include <Arduino.h>
 #include <bluefruit.h>
-//#include <ble_types.h>
 
 // ============================================================================
 // BUILD MODES
 // ============================================================================
-// #define DEBUG
-// #define SNAPSHOT_TO_FLASH // Comment out for true zero-flash-write field profiling
+// #define DEBUG             // Enables register snapshots, blue adv LED, & fast intervals
+// #define SNAPSHOT_TO_FLASH // Persists register ring-buffer to LittleFS (disable for field)
 
 // ============================================================================
 // 1. TIMING & PROTOCOL CONSTANTS
 // ============================================================================
 #ifdef DEBUG
-  #define LOOP_INTERVAL_MS        10000UL  // 10-second loop cadence (debug)
-  #define SLOW_SENSOR_INTERVAL_MS 30000UL  // 30-second VBAT + SHT41 cadence (debug)
-  const uint32_t AUTH_TIMEOUT_MS  = 20000UL; // 20s for manual testing (nRF Connect)
+  constexpr uint32_t LOOP_INTERVAL_MS        = 10000UL;  // 10s main loop cadence (debug)
+  constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 30000UL;  // 30s VBAT + SHT41 cadence (debug)
+  constexpr uint32_t AUTH_TIMEOUT_MS         = 20000UL;  // 20s auth window for manual testing
 #else
-  #define LOOP_INTERVAL_MS        60000UL  // 60-second loop cadence (field)
-  #define SLOW_SENSOR_INTERVAL_MS 600000UL // 10-minute VBAT + SHT41 cadence (field)
-  const uint32_t AUTH_TIMEOUT_MS  = 5000UL;  // 5s for production phone app
+  constexpr uint32_t LOOP_INTERVAL_MS        = 40000UL;  // 40s main loop cadence (field)
+  constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 600000UL; // 10m VBAT + SHT41 cadence (field)
+  constexpr uint32_t AUTH_TIMEOUT_MS         = 10000UL;   // 10s auth window for mobile app
 #endif
 
-#define CONNECTED_INTERVAL_MS 5000UL // 5-second live update cadence when connected
-#define ADV_BURST_MS          750UL  // 750ms beacon guarantees reliable phone discovery
-#define BLE_COOLDOWN          1      // Number of 60s loops to skip after disconnect
-#define MAX_ALLOWED_CLIENTS   2
+constexpr uint32_t CONNECTED_INTERVAL_MS = 5000UL; // 5s live GATT notification cadence
+constexpr uint32_t ADV_BURST_MS          = 1500UL;  // 1500ms BLE beacon burst per wake cycle
+constexpr uint32_t FAST_SENSOR_INTERVAL_MS = 60000UL;  // 60s NTC burst cadence (field)
+constexpr uint8_t  BLE_COOLDOWN          = 1;      // Number of 30s loops to skip after disconnect
+constexpr uint8_t  MAX_ALLOWED_CLIENTS   = 2;      // Max bonded phones allowed in field mode
 
-const char PASSCODE[]        = "123456";
-const uint8_t PASSCODE_LEN   = 6;
+// Fleet Challenge-Response Authentication Constants (0x5679)
+constexpr char    FLEET_SECRET[]   = "MyFleetSecretKey2026"; // Shared across all n-Loggers
+constexpr uint8_t FLEET_SECRET_LEN = sizeof(FLEET_SECRET) - 1;
+constexpr uint8_t AUTH_NONCE_LEN   = 8; // 8-byte hardware RNG challenge
+constexpr uint8_t AUTH_RESP_LEN    = 8; // Truncated 8-byte SHA-256 response
 
-// Control Characteristic Protocol Bytes (0x567A)
-
-#define CTRL_CMD_EXTEND_5MIN   0x01 // App -> Logger: Extend session by 5 mins (1 byte)
-#define CTRL_STATUS_WARN_1MIN  0x02 // Logger -> App: 1 minute left before disconnect (1 byte)
-#define CTRL_CMD_SYNC_TIME     0x04 // App -> Logger: 0x04 + uint32_t local Unix epoch (5 bytes)
-#define CTRL_CMD_START_DWNLD   0x05 // App -> Logger: Enter DWNLD state (0x00=All, 0x01=Since Sync)
-#define CTRL_CMD_START_SETUP   0x06 // App -> Logger: Enter SETUP state with config payload
-#define CTRL_STATUS_CMD_DONE   0x07 // Logger -> App: Notify DWNLD or SETUP complete
+// Control Characteristic Protocol Opcodes (UUID: 0x567A)
+enum CtrlCmd : uint8_t {
+  CTRL_CMD_EXTEND_5MIN  = 0x01, // App -> Logger: Extend session timeout by +5 mins (1 byte)
+  CTRL_STATUS_WARN_1MIN = 0x02, // Logger -> App: Warning that 1 min remains (1 byte)
+  CTRL_CMD_SYNC_TIME    = 0x04, // App -> Logger: 0x04 + uint32_t Unix epoch (5 bytes)
+  CTRL_CMD_START_DWNLD  = 0x05, // App -> Logger: Enter DWNLD (0x00=All, 0x01=Since Sync)
+  CTRL_CMD_START_SETUP  = 0x06, // App -> Logger: Enter SETUP with config payload
+  CTRL_STATUS_CMD_DONE  = 0x07  // Logger -> App: Acknowledge DWNLD or SETUP complete
+};
 
 // ============================================================================
 // 2. PIN & HARDWARE DEFINITIONS (Seeed XIAO nRF52840)
 // ============================================================================
-#define DUMP_PIN      D3 // P0.29: Reed switch / jumper for manual BLE & Serial dump
-#define DUMP_PORT_PIN 29
-#define SHT41_ADDR    0x44
+constexpr int     DUMP_PIN       = D3; // P0.29: Reed switch / jumper for Serial & BLE dump
+constexpr uint8_t DUMP_PORT_PIN  = 29; // Raw nRF52 Port 0 pin number for SENSE interrupt
+constexpr uint8_t SHT41_ADDR     = 0x44;
 
-const int PIN_EXCITATION = D9; // Switched 3V3 bias rail for NTC dividers
-const int PIN_AMB        = D0; // A0 / D0: Ambient NTC Probe
-const int PIN_DBP        = D1; // A1 / D1: DBP NTC Probe
-const int PIN_HALF_BIAS  = D2; // A2 / D2 (P0.28): 18k/18k midpoint reference
+constexpr int PIN_EXCITATION = D9; // Switched 3V3 bias rail for NTC voltage dividers
+constexpr int PIN_AMB        = D0; // A0 / D0: Ambient NTC thermistor probe
+constexpr int PIN_DBP        = D1; // A1 / D1: Deep-body / core NTC thermistor probe
+constexpr int PIN_HALF_BIAS  = D2; // A2 / D2: 18k/18k midpoint ratiometric reference
 
 // ============================================================================
 // 3. DATA STRUCTURES & ENUMS
 // ============================================================================
 
-enum class LoggerState {
-  BOOT,   // Hardware & BLE initialization
-  LOG,    // Low-power periodic sensor logging & BLE beacon bursts
-  DUMP,   // Manual switch PIN D3 closed - Serial & LEDs active
-  READ,   // Phone connected - 5s live GATT notifications
-  DWNLD,  // Active log transfer over BLE (sub-state of READ)
-  SETUP,  // Updating logging parameters over BLE (sub-state of READ)
-  ERROR   // Unrecoverable fault -> triggers NVIC_SystemReset()
+// Finite State Machine states (used as indices into STATE_TABLE in main.cpp)
+enum class LoggerState : uint8_t {
+  BOOT = 0, // Hardware & BLE stack initialization
+  LOG,      // Ultra-low-power periodic sampling + short BLE beacon bursts
+  DUMP,     // D3 switch closed: Serial telemetry, LEDs, & continuous BLE enabled
+  READ,     // Phone connected: 5s live updates & command gateway
+  DWNLD,    // Streaming stored flash logs over BLE (sub-state of READ)
+  SETUP,    // Receiving & saving configuration over BLE (sub-state of READ)
+  ERROR     // Unrecoverable fault -> triggers hardware reset
 };
 
-enum LedColor {
-  ALL_OFF = 0, RED_LED, GREEN_LED, BLUE_LED,
-  YELLOW_LED, MAGENTA_LED, CYAN_LED, WHITE_LED
+// Active-low RGB LED bitmask (Bit 0 = Red, Bit 1 = Green, Bit 2 = Blue)
+enum LedColor : uint8_t {
+  ALL_OFF     = 0b000,
+  RED_LED     = 0b001,
+  GREEN_LED   = 0b010,
+  BLUE_LED    = 0b100,
+  YELLOW_LED  = RED_LED | GREEN_LED,
+  MAGENTA_LED = RED_LED | BLUE_LED,
+  CYAN_LED    = GREEN_LED | BLUE_LED,
+  WHITE_LED   = RED_LED | GREEN_LED | BLUE_LED
 };
 
-// 24-byte naturally aligned BLE payload (6 floats x 4 bytes)
+// 24-byte naturally aligned GATT payload sent over Data Characteristic (0x5678)
+// 28-byte naturally aligned BLE payload (25 bytes of data + 3 padding bytes)
 struct SensorPayload {
   float ambTemp;        // D0 Ambient NTC (°C)
   float dbpTemp;        // D1 DBP NTC (°C)
   float rDev;           // First derivative dT/dt (°C/min)
-  float batteryVoltage; // VBAT (V)
-  float sht41Temp;      // SHT41 Temp (°C, 0.1 res)
-  float sht41Humid;     // SHT41 Humidity (%RH, 0.1 res)
+  float batteryVoltage; // Raw VBAT (V)
+  float sht41Temp;      // Enclosure SHT41 Temp (°C, 0.1 res)
+  float sht41Humid;     // Enclosure SHT41 Humidity (%RH, 0.1 res)
+  uint8_t batteryLevel; // Bits 0..2: 3-bit battery state (0..6 -> 0%, 10%, 25%, 50%, 80%, 95%, 100%)
+  uint8_t _pad[3];      // Explicit 4-byte alignment padding
 };
 
+// Rolling 24-hour min/max trackers (reset at UTC/local midnight)
 struct DailyStats {
   float minTemp, maxTemp;
   float minHumid, maxHumid;
   float minVbat, maxVbat;
 };
 
+// Core application state & inter-task flags (written by BLE/ISR callbacks, read by loop)
+struct SystemFlags {
+  LoggerState state          = LoggerState::BOOT;
+  volatile bool reqDownload  = false; // Set by CTRL_CMD_START_DWNLD
+  volatile uint8_t downloadMode = 0;  // 0 = all logs, 1 = since last sync
+  volatile bool reqSetup     = false; // Set by CTRL_CMD_START_SETUP
+  volatile bool transferDone = false; // Set when DWNLD or SETUP finishes
+  volatile bool fault        = false; // Triggers transition to LoggerState::ERROR
+  volatile bool debugWoke    = false; // Set by GPIOTE_IRQHandler when D3 goes LOW
+  bool dumpEnabled           = false; // True while D3 switch is debounced LOW
+};
+
+// BLE connection & session watchdog state
+struct BleSession {
+  volatile bool connected      = false;
+  volatile bool authenticated  = false; // True after valid PASSCODE write to 0x5679
+  volatile uint16_t connHandle = BLE_CONN_HANDLE_INVALID;
+  volatile uint32_t connectMs  = 0;     // Timestamp when connection was established
+  volatile uint32_t timeoutMs  = 30000UL;
+  volatile bool oneMinWarnSent = false; // True after CTRL_STATUS_WARN_1MIN is sent
+  uint8_t skipCycles           = 0;     // Cooldown counter to suppress beacon after disconnect
+  bool initialized             = false;
+  bool lastAdvOk               = false;
+};
+
+// Hardware register snapshot for low-power sleep diagnostics (#ifdef DEBUG)
 struct RegSnapshot {
   uint32_t timestampMs;
   uint8_t  snapshotId;
   uint32_t loopCount;
   uint32_t powerResetReas;
-  uint32_t powerDcdc;
   uint32_t uart0Enable;
-  uint32_t clockHfclkStat;
-  uint32_t clockLfclkStat;
-  uint32_t radioState;
   uint8_t  sdEnabled;
   bool     sdEvtPending;
   bool     advRunning;
@@ -111,64 +149,50 @@ struct RegSnapshot {
 // ============================================================================
 // 4. SHARED GLOBALS (Defined in main.cpp)
 // ============================================================================
-extern LoggerState currentState;
-extern volatile bool bleRequestDownload;
-extern volatile uint8_t downloadMode; // 0 = all logs, 1 = since last sync
-extern volatile bool bleRequestSetup;
-extern volatile bool bleTransferDone;
-extern volatile bool systemFault;
-
-
+extern SystemFlags sys;
+extern BleSession ble;
 extern SensorPayload payload;
 extern DailyStats dailyStats;
 
-extern TaskHandle_t loopTaskHandle;
-extern volatile bool debugWoke;
-extern bool dumpEnabled;
-extern uint32_t nextWakeMs;
+extern TaskHandle_t loopTaskHandle; // FreeRTOS handle used to wake main loop from ISRs/BLE
+extern uint32_t nextWakeMs;         // Target timestamp for next main loop iteration
 extern uint32_t loopCounter;
 
-extern volatile bool isConnected;
-extern volatile bool isAuthenticated;
-extern volatile uint16_t activeConnHandle;
-extern volatile uint32_t connectTimestampMs;
-extern volatile uint32_t sessionTimeoutMs;
-extern volatile bool oneMinWarningSent;
-extern uint8_t bleSkipCycles;
-extern bool bleInitialized;
-extern bool lastAdvOk;
-
-extern uint8_t dbpCount;
-extern bool rDevValid;
-extern uint32_t baseEpochSec;
-extern uint32_t baseSyncMs;
-extern uint32_t lastDayIndex;
+extern uint8_t dbpCount;            // Number of valid DBP samples collected (max 3)
+extern bool rDevValid;              // True once 3 samples exist to compute dT/dt
+extern uint32_t baseEpochSec;       // Wall-clock Unix epoch synced from phone
+extern uint32_t baseSyncMs;         // millis() timestamp when baseEpochSec was received
+extern uint32_t lastDayIndex;       // Day number (epoch / 86400) for midnight rollover
 
 // ============================================================================
 // 5. MODULE FUNCTION PROTOTYPES
 // ============================================================================
-// sensors.cpp
+// sensors.cpp: ADC bursts, thermistor lookup, SHT41 I2C, & derivative math
 void sampleFastSensors(SensorPayload &p, uint32_t sampleTimestampMs);
 void sampleSlowSensors(SensorPayload &p);
 void resetDerivatives();
 uint32_t getCurrentEpochSec();
+uint8_t getBatteryLevelPersisted(float raw_vbat, float temp_c, bool force_reset = false);
+uint8_t batteryLevelToPercent(uint8_t level);
 
-// system_ble.cpp (Power, BLE & Debug)
-void configureHardwarePins();
-void shutdownOnboardFlash();
-void clearFpuAndPowerDomains();
-void armZeroPowerSenseWake();
-bool isDebugSwitchClosed(bool useTicklessSleep);
-void enterDumpMode(bool onBoot);
-void handleDumpPinState();
-
+// ble_manage.cpp: SoftDevice GATT setup, auth callbacks, & beacon bursts
 void setupBLE();
 void updateBlePayloadAndNotify(const SensorPayload &p);
 void manageBleAdvertisingAndSession();
 void notifyBleCommandDone();
+
+// system.cpp: Pin setup, QSPI sleep, PORT SENSE wake, & debug telemetry
+void configureHardwarePins();
+void shutdownOnboardFlash();
+void clearFpuAndPowerDomains();
+void armZeroPowerSenseWake();
+bool isDebugSwitchClosed();
+void enterDumpMode(bool onBoot);
+void handleDumpPinState();
 
 void setLed(LedColor colour);
 void registerSnapshot(int snapshotId, uint32_t timestamp);
 void saveSnapshotsToFlash();
 void printDebugReadings(uint32_t timestamp);
 void printDumpReadings(const SensorPayload &p, uint32_t sampleTimestampMs, bool didSlowSample);
+

@@ -2,33 +2,16 @@
 #include "config.h"
 
 // ============================================================================
-// STATE MACHINE & GLOBAL VARIABLE DEFINITIONS (Single source of truth)
+// GLOBAL INSTANCES (Single source of truth)
 // ============================================================================
-LoggerState currentState          = LoggerState::BOOT;
-volatile bool bleRequestDownload  = false;
-volatile uint8_t downloadMode     = 0;
-volatile bool bleRequestSetup     = false;
-volatile bool bleTransferDone     = false;
-volatile bool systemFault         = false;
-
+SystemFlags sys;
+BleSession ble;
 SensorPayload payload = {0};
 DailyStats dailyStats = {999.0f, -999.0f, 999.0f, -999.0f, 999.0f, -999.0f};
 
 TaskHandle_t loopTaskHandle = NULL;
-volatile bool debugWoke     = false;
-bool dumpEnabled            = false;
 uint32_t nextWakeMs         = 0;
 uint32_t loopCounter        = 0;
-
-volatile bool isConnected            = false;
-volatile bool isAuthenticated        = false;
-volatile uint16_t activeConnHandle   = BLE_CONN_HANDLE_INVALID;
-volatile uint32_t connectTimestampMs = 0;
-volatile uint32_t sessionTimeoutMs   = 30000UL;
-volatile bool oneMinWarningSent      = false;
-uint8_t bleSkipCycles                = 0;
-bool bleInitialized                  = false;
-bool lastAdvOk                       = false;
 
 uint8_t dbpCount      = 0;
 bool rDevValid        = false;
@@ -38,118 +21,130 @@ uint32_t lastDayIndex = 0;
 
 static uint32_t lastSlowSampleMs = 0;
 static bool firstSlowSampleDone  = false;
+static uint32_t lastFastSampleMs = 0;
+static bool firstFastSampleDone  = false;
 
 // ============================================================================
-// STATE TRANSITION GUARD & HANDLER
+// TABLE-DRIVEN FINITE STATE MACHINE
 // ============================================================================
-bool isValidTransition(LoggerState from, LoggerState to) {
-  if (to == LoggerState::ERROR) return true;
+struct StateConfig {
+  uint32_t intervalMs; // Loop sleep cadence while in this state
+  uint8_t allowedMask; // Bitmask of valid target states from this state
+};
 
-  switch (from) {
-    case LoggerState::BOOT:
-      return (to == LoggerState::LOG || to == LoggerState::DUMP);
-
-    case LoggerState::LOG:
-      return (to == LoggerState::READ || to == LoggerState::DUMP);
-
-    case LoggerState::DUMP:
-      return (to == LoggerState::LOG);
-
-    case LoggerState::READ:
-      return (to == LoggerState::DWNLD ||
-              to == LoggerState::SETUP ||
-              to == LoggerState::LOG);
-
-    case LoggerState::DWNLD:
-    case LoggerState::SETUP:
-      return (to == LoggerState::READ || to == LoggerState::LOG);
-
-    case LoggerState::ERROR:
-      return false;
-  }
-  return false;
+constexpr uint8_t stateBit(LoggerState s) {
+  return (1U << static_cast<uint8_t>(s));
 }
 
-bool transitionTo(LoggerState nextState) {
-  if (currentState == nextState) return true;
+// Indexed directly by static_cast<uint8_t>(LoggerState)
+constexpr StateConfig STATE_TABLE[] = {
+  /* BOOT  */ { 0,                     stateBit(LoggerState::LOG) | stateBit(LoggerState::DUMP) | stateBit(LoggerState::ERROR) },
+  /* LOG   */ { LOOP_INTERVAL_MS,      stateBit(LoggerState::READ) | stateBit(LoggerState::DUMP) | stateBit(LoggerState::ERROR) },
+  /* DUMP  */ { CONNECTED_INTERVAL_MS, stateBit(LoggerState::LOG) | stateBit(LoggerState::ERROR) },
+  /* READ  */ { CONNECTED_INTERVAL_MS, stateBit(LoggerState::DWNLD) | stateBit(LoggerState::SETUP) | stateBit(LoggerState::LOG) | stateBit(LoggerState::ERROR) },
+  /* DWNLD */ { 50,                    stateBit(LoggerState::READ) | stateBit(LoggerState::LOG) | stateBit(LoggerState::ERROR) },
+  /* SETUP */ { 100,                   stateBit(LoggerState::READ) | stateBit(LoggerState::LOG) | stateBit(LoggerState::ERROR) },
+  /* ERROR */ { 0,                     0 }
+};
 
-  if (!isValidTransition(currentState, nextState)) {
-    if (dumpEnabled) {
-      Serial.printf("INVALID TRANSITION: %d -> %d\n", (int)currentState, (int)nextState);
+bool transitionTo(LoggerState nextState) {
+  if (sys.state == nextState) return true;
+
+  // Validate transition against allowed bitmask
+  uint8_t fromIdx = static_cast<uint8_t>(sys.state);
+  if ((STATE_TABLE[fromIdx].allowedMask & stateBit(nextState)) == 0) {
+    if (sys.dumpEnabled) {
+      Serial.printf("INVALID TRANSITION: %d -> %d\n", fromIdx, static_cast<int>(nextState));
     }
     return false;
   }
 
-  currentState = nextState;
+  // Clear sub-state flags on EXIT (avoids racing with incoming BLE requests)
+  if (sys.state == LoggerState::DWNLD || sys.state == LoggerState::SETUP) {
+    sys.reqDownload  = false;
+    sys.reqSetup     = false;
+    sys.transferDone = false;
+  }
 
-  // On-entry state cleanup
-  switch (currentState) {
-    case LoggerState::READ:
-    case LoggerState::LOG:
-      bleRequestDownload = false;
-      bleRequestSetup    = false;
-      bleTransferDone    = false;
-      break;
+  sys.state = nextState;
 
-    default:
-      break;
+  // Ensure stale transfer flags are cleared if connection drops abruptly
+  if (nextState == LoggerState::LOG) {
+    sys.reqDownload  = false;
+    sys.reqSetup     = false;
+    sys.transferDone = false;
   }
 
   return true;
 }
 
+
 // ============================================================================
-// HELPER: SENSOR SAMPLING
+// HELPER: SENSOR SAMPLING SCHEDULER
 // ============================================================================
+// Decouples sensor sampling cadences from the 30s BLE advertising wake loop
 static bool runSensorCycle(uint32_t nowMs) {
+  bool didFastSample = false;
   bool didSlowSample = false;
-  sampleFastSensors(payload, nowMs);
+
+  // In READ/DUMP (5s cadence), sample fast sensors every cycle; in LOG, every 60s
+  uint32_t fastInterval = (sys.state == LoggerState::LOG) ? FAST_SENSOR_INTERVAL_MS : 0;
+
+  if (!firstFastSampleDone || ((uint32_t)(nowMs - lastFastSampleMs) >= fastInterval)) {
+    sampleFastSensors(payload, nowMs);
+    lastFastSampleMs    = nowMs;
+    firstFastSampleDone = true;
+    didFastSample       = true;
+  }
 
   if (!firstSlowSampleDone || ((uint32_t)(nowMs - lastSlowSampleMs) >= SLOW_SENSOR_INTERVAL_MS)) {
     sampleSlowSensors(payload);
-    lastSlowSampleMs = nowMs;
+    lastSlowSampleMs    = nowMs;
     firstSlowSampleDone = true;
-    didSlowSample = true;
+    didSlowSample       = true;
   }
+
+  // Only update GATT characteristic buffer if new sensor readings were taken
+  if (didFastSample || didSlowSample) {
+    updateBlePayloadAndNotify(payload);
+  }
+
   return didSlowSample;
 }
+
 
 // ============================================================================
 // SETUP (BOOT STATE)
 // ============================================================================
 void setup() {
-  currentState = LoggerState::BOOT;
+  sys.state      = LoggerState::BOOT;
   loopTaskHandle = xTaskGetCurrentTaskHandle();
 
+  // 1. Put unused pins, ADC rails, and onboard QSPI flash into lowest-power state
   configureHardwarePins();
   shutdownOnboardFlash();
 
-  if (isDebugSwitchClosed(false)) {
-    enterDumpMode(true); // Sets dumpEnabled = true
+  // 2. Check D3 reed switch immediately; keep UART powered down if in field mode
+  if (isDebugSwitchClosed()) {
+    enterDumpMode(true); // Enables UART0, starts Serial, & sets sys.dumpEnabled = true
   } else {
     NRF_UART0->ENABLE = 0;
-    // Safety Boot Window: Flashes Red LED for 20 seconds on startup
-    for (int i = 0; i < 40; i++) {
-      setLed(RED_LED);
-      delay(250);
-      setLed(ALL_OFF);
-      delay(250);
-    }
   }
 
+  // 3. Initialize I2C bus and SoftDevice BLE peripheral stack
   Wire.begin();
   setupBLE();
 
-  registerSnapshot(0, millis());         // ID 0: Post-BLE Init
-  sd_power_reset_reason_clr(0xFFFFFFFF); // SoftDevice-safe way to clear RESETREAS
+  registerSnapshot(0, millis());         // ID 0: Post-BLE init baseline
+  sd_power_reset_reason_clr(0xFFFFFFFF); // Clear RESETREAS via SoftDevice API
 
-  if (dumpEnabled) {
+  // 4. Transition to initial operating state
+  if (sys.dumpEnabled) {
     Serial.println("SETUP DONE -> entering DUMP state");
     Serial.flush();
-    delay(30);
     transitionTo(LoggerState::DUMP);
   } else {
-    armZeroPowerSenseWake();
+    armZeroPowerSenseWake(); // Arm zero-current PORT SENSE interrupt on D3
     transitionTo(LoggerState::LOG);
   }
 
@@ -163,49 +158,36 @@ void loop() {
   loopCounter++;
   registerSnapshot(1, millis()); // ID 1: Top of loop
 
-  // Manages D3 reed switch hardware & toggles dumpEnabled safely
+  // Check for D3 switch state changes (woken via PORT SENSE ISR or polled)
   handleDumpPinState();
 
   uint32_t loopStartMs = millis();
-  uint32_t activeIntervalMs = LOOP_INTERVAL_MS;
-
-  if (systemFault) {
+  if (sys.fault) {
     transitionTo(LoggerState::ERROR);
   }
 
-  switch (currentState) {
+  switch (sys.state) {
     // ------------------------------------------------------------------------
-    // LOG: Low-power periodic sampling + BLE advertising bursts
+    // LOG: Low-power periodic sampling + short BLE beacon bursts
     // ------------------------------------------------------------------------
     case LoggerState::LOG: {
-      activeIntervalMs = LOOP_INTERVAL_MS;
-
-      if (dumpEnabled) {
-        transitionTo(LoggerState::DUMP);
-        break;
-      }
-      if (isConnected) {
-        transitionTo(LoggerState::READ);
-        break;
-      }
+      if (sys.dumpEnabled) { transitionTo(LoggerState::DUMP); break; }
+      if (ble.connected)   { transitionTo(LoggerState::READ); break; }
 
       runSensorCycle(loopStartMs);
-      updateBlePayloadAndNotify(payload);
+      //updateBlePayloadAndNotify(payload);
       manageBleAdvertisingAndSession();
+      if (ble.connected) { transitionTo(LoggerState::READ); }
       break;
     }
 
     // ------------------------------------------------------------------------
-    // DUMP: D3 switch active, Serial telemetry & LEDs enabled
+    // DUMP: D3 switch closed -> Serial telemetry, LEDs, & continuous advertising
     // ------------------------------------------------------------------------
     case LoggerState::DUMP: {
-      activeIntervalMs = CONNECTED_INTERVAL_MS;
+      if (!sys.dumpEnabled) { transitionTo(LoggerState::LOG); break; }
 
-      if (!dumpEnabled) {
-        transitionTo(LoggerState::LOG);
-        break;
-      }
-
+      // Listen for 'd' command over USB Serial to print register snapshot ring-buffer
       if (Serial.available()) {
         char c = Serial.read();
         if (c == 'd' || c == 'D') {
@@ -214,7 +196,7 @@ void loop() {
       }
 
       bool didSlow = runSensorCycle(loopStartMs);
-      updateBlePayloadAndNotify(payload);
+      //updateBlePayloadAndNotify(payload);
       manageBleAdvertisingAndSession();
 
       setLed(MAGENTA_LED);
@@ -225,47 +207,31 @@ void loop() {
     }
 
     // ------------------------------------------------------------------------
-    // READ: Phone connected, 5s live updates, gateway to DWNLD / SETUP
+    // READ: Phone connected -> 5s live updates & command gateway
     // ------------------------------------------------------------------------
     case LoggerState::READ: {
-      activeIntervalMs = CONNECTED_INTERVAL_MS;
-
-      if (!isConnected) {
-        transitionTo(LoggerState::LOG);
-        break;
-      }
-      if (bleRequestDownload) {
-        transitionTo(LoggerState::DWNLD);
-        break;
-      }
-      if (bleRequestSetup) {
-        transitionTo(LoggerState::SETUP);
-        break;
-      }
+      if (!ble.connected)  { transitionTo(LoggerState::LOG);   break; }
+      if (sys.reqDownload) { transitionTo(LoggerState::DWNLD); break; }
+      if (sys.reqSetup)    { transitionTo(LoggerState::SETUP); break; }
 
       runSensorCycle(loopStartMs);
-      updateBlePayloadAndNotify(payload);
+      //updateBlePayloadAndNotify(payload);
       manageBleAdvertisingAndSession();
       break;
     }
 
     // ------------------------------------------------------------------------
-    // DWNLD: Bulk log transfer to phone (accessible only from READ)
+    // DWNLD: Bulk log transfer to phone (sub-state of READ, 50ms cadence)
     // ------------------------------------------------------------------------
     case LoggerState::DWNLD: {
-      activeIntervalMs = 50; // Fast cadence for chunked BLE notifications
+      if (!ble.connected) { transitionTo(LoggerState::LOG); break; }
 
-      if (!isConnected) {
-        transitionTo(LoggerState::LOG);
-        break;
-      }
-
-      // TODO: Stream flash log chunks based on downloadMode (0=All, 1=Since Sync)
-      // Set bleTransferDone = true once final chunk is sent
+      // TODO: Stream flash log chunks based on sys.downloadMode (0=All, 1=Since Sync)
+      // Set sys.transferDone = true once final chunk is acknowledged
 
       manageBleAdvertisingAndSession();
 
-      if (bleTransferDone) {
+      if (sys.transferDone) {
         notifyBleCommandDone();
         transitionTo(LoggerState::READ);
       }
@@ -273,22 +239,17 @@ void loop() {
     }
 
     // ------------------------------------------------------------------------
-    // SETUP: Updating logging parameters from phone (accessible only from READ)
+    // SETUP: Updating logging parameters from phone (sub-state of READ, 100ms)
     // ------------------------------------------------------------------------
     case LoggerState::SETUP: {
-      activeIntervalMs = 100;
-
-      if (!isConnected) {
-        transitionTo(LoggerState::LOG);
-        break;
-      }
+      if (!ble.connected) { transitionTo(LoggerState::LOG); break; }
 
       // TODO: Validate & persist new config parameters to LittleFS / QSPI flash
-      // Set bleTransferDone = true once saved
+      // Set sys.transferDone = true once saved
 
       manageBleAdvertisingAndSession();
 
-      if (bleTransferDone) {
+      if (sys.transferDone) {
         notifyBleCommandDone();
         transitionTo(LoggerState::READ);
       }
@@ -296,10 +257,12 @@ void loop() {
     }
 
     // ------------------------------------------------------------------------
-    // ERROR: Unrecoverable fault -> Hardware Reset
+    // ERROR / FALLBACK: Flash red LED and trigger clean hardware reset
     // ------------------------------------------------------------------------
-    case LoggerState::ERROR: {
-      if (dumpEnabled) {
+    case LoggerState::ERROR:
+    case LoggerState::BOOT:
+    default: {
+      if (sys.dumpEnabled) {
         Serial.println("FATAL ERROR -> NVIC_SystemReset()");
         Serial.flush();
       }
@@ -312,22 +275,20 @@ void loop() {
       NVIC_SystemReset();
       break;
     }
-
-    case LoggerState::BOOT:
-    default:
-      transitionTo(LoggerState::ERROR);
-      break;
   }
 
   // ==========================================================================
   // LOW-POWER TICKLESS SLEEP
   // ==========================================================================
+  uint32_t activeIntervalMs = STATE_TABLE[static_cast<uint8_t>(sys.state)].intervalMs;
   nextWakeMs = loopStartMs + activeIntervalMs;
 
+  // Clear FPU exception flags so Cortex-M4 can enter System ON deep sleep
   clearFpuAndPowerDomains();
-  registerSnapshot(5, millis()); // ID 5: Immediately BEFORE entering tickless sleep
-  ulTaskNotifyTake(pdTRUE, 0);   // Clear any stale wake notification before sleeping
+  registerSnapshot(5, millis()); // ID 5: Immediately before entering sleep
 
+  // Drain any stale notifications, then sleep until nextWakeMs or ISR/BLE wake
+  ulTaskNotifyTake(pdTRUE, 0);
   int32_t sleepDuration = (int32_t)(nextWakeMs - millis());
   if (sleepDuration > 0) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS((uint32_t)sleepDuration));
