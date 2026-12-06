@@ -161,8 +161,11 @@ static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   ble.connected     = false;
   ble.authenticated = false;
   ble.connHandle    = BLE_CONN_HANDLE_INVALID;
-  memset(currentNonce, 0, AUTH_NONCE_LEN); // Invalidate nonce on disconnect
+  memset(currentNonce, 0, AUTH_NONCE_LEN);
+
+  if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
 }
+
 
 // Blocks GATT reads of sensor data until challenge-response succeeds
 static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, ble_gatts_evt_read_t* req) {
