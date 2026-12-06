@@ -166,7 +166,7 @@ static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
 }
 
-
+/*
 // Blocks GATT reads of sensor data until challenge-response succeeds
 static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, ble_gatts_evt_read_t* req) {
   (void)chr;
@@ -177,12 +177,14 @@ static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, bl
                                     : BLE_GATT_STATUS_ATTERR_READ_NOT_PERMITTED;
   sd_ble_gatts_rw_authorize_reply(conn_hdl, &reply);
 }
+*/
 
 // Verifies 8-byte SHA-256 response written by client; disconnects on mismatch
 static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
   (void)chr;
   if (verifyChallengeResponse(data, len)) {
     ble.authenticated = true;
+    updateBlePayloadAndNotify(payload);
     // Rotate nonce immediately after successful auth so it can never be reused
     generateAndPublishNonce();
     if (sys.dumpEnabled) Serial.println("BLE Challenge-Response Authenticated.");
@@ -270,7 +272,7 @@ void setupBLE() {
   dataChar.setProperties(CHR_PROPS_READ | CHR_PROPS_NOTIFY);
   dataChar.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   dataChar.setFixedLen(sizeof(SensorPayload));
-  dataChar.setReadAuthorizeCallback(data_read_authorize_cb);
+  //dataChar.setReadAuthorizeCallback(data_read_authorize_cb);
   dataChar.begin();
 
   if (sys.dumpEnabled) { Serial.println("BLE 5: authChar & controlChar..."); Serial.flush(); }

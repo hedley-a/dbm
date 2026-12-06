@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  //<title>DBL-ver.0.0.2</title>
+  //<title>DBL-ver.0.0.3</title>
   <style>
     :root {
       --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8;
@@ -43,7 +43,7 @@
 <div class="container">
   <header>
     <div>
-      <h1>DBL-ver.0.0.2</h1>
+      <h1>DBL-ver.0.0.3</h1>
       <div class="status-bar">
         <span id="utcStatus">UTC Sync: Waiting...</span>
         <span id="connBadge" class="badge">Disconnected</span>
@@ -95,7 +95,7 @@
 
 <!-- Passcode-Protected Setup / Config Modal -->
 <dialog id="configDialog">
-  <h3 style="margin-top:0;">DBL-ver.0.0.1 Configuration</h3>
+  <h3 style="margin-top:0;">DBL-ver.0.0.3 Configuration</h3>
   <p style="font-size:0.85rem; color:var(--muted);">Sends <code>CTRL_CMD_START_SETUP (0x06)</code> to enter SETUP state.</p>
   <label style="display:block; font-size:0.85rem; margin-bottom:0.35rem;">Optional Custom Device Name (max 15 chars):</label>
   <input type="text" id="cfgDeviceName" maxlength="15" placeholder="e.g. Logger-Lab1" style="width:100%;" />
@@ -106,7 +106,7 @@
 </dialog>
 
 <script>
-  const APP_VERSION  = "DBL-ver.0.0.2";
+  const APP_VERSION  = "DBL-ver.0.0.3";
   document.title = APP_VERSION;
   document.querySelector("h1").textContent = APP_VERSION;
   const SERVICE_UUID = 0x1234;
