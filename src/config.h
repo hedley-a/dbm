@@ -17,14 +17,15 @@
   constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 30000UL;  // 30s VBAT + SHT41 cadence (debug)
   constexpr uint32_t AUTH_TIMEOUT_MS         = 20000UL;  // 20s auth window for manual testing
 #else
-  constexpr uint32_t LOOP_INTERVAL_MS        = 40000UL;  // 40s main loop cadence (field)
+  constexpr uint32_t LOOP_INTERVAL_MS        = 60000UL;  // 60s main loop cadence (field BLE advert burst)
   constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 600000UL; // 10m VBAT + SHT41 cadence (field)
   constexpr uint32_t AUTH_TIMEOUT_MS         = 10000UL;   // 10s auth window for mobile app
 #endif
 
 constexpr uint32_t CONNECTED_INTERVAL_MS = 5000UL; // 5s live GATT notification cadence
-constexpr uint32_t ADV_BURST_MS          = 1500UL;  // 1500ms BLE beacon burst per wake cycle
+constexpr uint32_t ADV_BURST_MS          = 7500UL;  // 7500ms BLE beacon burst per wake cycle
 constexpr uint32_t FAST_SENSOR_INTERVAL_MS = 60000UL;  // 60s NTC burst cadence (field)
+constexpr uint32_t LOG_TIMEOUT_MS = 180000UL;  // 180S (3m) max BLE session timeout before disconnect
 constexpr uint8_t  BLE_COOLDOWN          = 1;      // Number of 30s loops to skip after disconnect
 constexpr uint8_t  MAX_ALLOWED_CLIENTS   = 2;      // Max bonded phones allowed in field mode
 
@@ -121,7 +122,8 @@ struct BleSession {
   volatile bool authenticated  = false; // True after valid PASSCODE write to 0x5679
   volatile uint16_t connHandle = BLE_CONN_HANDLE_INVALID;
   volatile uint32_t connectMs  = 0;     // Timestamp when connection was established
-  volatile uint32_t timeoutMs  = 30000UL;
+  //volatile uint32_t timeoutMs  = 30000UL;
+  volatile uint32_t timeoutMs = LOG_TIMEOUT_MS;
   volatile bool oneMinWarnSent = false; // True after CTRL_STATUS_WARN_1MIN is sent
   uint8_t skipCycles           = 0;     // Cooldown counter to suppress beacon after disconnect
   bool initialized             = false;

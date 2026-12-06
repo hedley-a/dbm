@@ -177,7 +177,9 @@ void loop() {
       runSensorCycle(loopStartMs);
       //updateBlePayloadAndNotify(payload);
       manageBleAdvertisingAndSession();
-      if (ble.connected) { transitionTo(LoggerState::READ); }
+      if (ble.connected) { 
+        transitionTo(LoggerState::READ); 
+      }
       break;
     }
 

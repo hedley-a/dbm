@@ -147,7 +147,7 @@ static void connect_callback(uint16_t conn_handle) {
   ble.oneMinWarnSent = false;
   ble.connHandle     = conn_handle;
   ble.connectMs      = millis();
-  ble.timeoutMs      = 30000UL;
+  ble.timeoutMs      = LOG_TIMEOUT_MS;
 
   // Publish fresh 8-byte challenge nonce immediately upon connection
   generateAndPublishNonce();
@@ -305,7 +305,7 @@ void setupBLE() {
   Bluefruit.ScanResponse.addName();
 
   Bluefruit.Advertising.restartOnDisconnect(false);
-  Bluefruit.Advertising.setInterval(32, 32); // 20ms fast advertising interval (0.625ms units)
+  Bluefruit.Advertising.setInterval(160, 160); // 100ms fast advertising interval (0.625ms units)
   Bluefruit.Advertising.setFastTimeout(3);
   ble.initialized = true;
 }
