@@ -32,7 +32,8 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
     .card { background: var(--card); padding: 1.15rem; border-radius: 0.75rem; border: 1px solid #334155; }
     .card .label { font-size: 0.85rem; color: var(--muted); margin-bottom: 0.4rem; }
-    .card .value { font-size: 1.65rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .card .value { font-size: 1.65rem; font-weight: 700; font-variant-numeric: tabulargit push --force -u origin main
+-nums; }
     .card .sub { font-size: 0.85rem; color: var(--accent); margin-top: 0.25rem; }
     dialog { background: var(--card); color: var(--text); border: 1px solid #475569; border-radius: 0.75rem; padding: 1.5rem; max-width: 400px; width: 90%; }
     dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
@@ -90,6 +91,11 @@
       <div class="label">Enclosure RH</div>
       <div class="value" id="valShtHum">00.00 %RH</div>
     </div>
+    <div class="card">
+      <div class="label">BLE Link &amp; Diagnostics</div>
+      <div class="value" id="valRssi">00 dBm</div>
+    <div class="sub" id="valLinkStat">Quality: -- | Errors: None</div>
+   </div>
   </div>
 </div>
 
@@ -121,7 +127,7 @@
   const CTRL_CMD_START_SETUP  = 0x06;
   const CTRL_STATUS_CMD_DONE  = 0x07;
 
-  const CONFIG_PASSCODE = "123456";
+  //const CONFIG_PASSCODE = "123456"; // in secrets 
   const BATT_PCT_MAP = new Uint8Array([0, 10, 25, 50, 80, 95, 100]);
 
   let bleDevice = null, dataChar = null, authChar = null, ctrlChar = null;
@@ -152,7 +158,10 @@
     el("valShtTemp").textContent = "00.00 °C";
     el("valShtHum").textContent  = "00.00 %RH";
     el("utcStatus").textContent  = "UTC Sync: Waiting...";
-  }
+    el("valRssi").textContent     = "00 dBm";
+    el("valLinkStat").textContent = "Quality: -- | Errors: None";
+    lastSeq = null;
+    droppedPackets = 0;
 
   function setConnectedUI(connected, name = "") {
     const badge = el("connBadge");
@@ -194,22 +203,58 @@
     const battLvl  = dataView.getUint8(24) & 0x07;
     const battPct  = BATT_PCT_MAP[battLvl] ?? 0;
 
+    // Format all live card readings to 2 decimal places
     el("valAmb").textContent     = isNaN(ambTemp) ? "ERR °C" : `${ambTemp.toFixed(2)} °C`;
     el("valDbp").textContent     = isNaN(dbpTemp) ? "ERR °C" : `${dbpTemp.toFixed(2)} °C`;
-    el("valRdev").textContent    = isNaN(rDev)    ? "WAIT"   : `${rDev.toFixed(3)} °C/min`;
-    el("valVbat").textContent    = `${vbat.toFixed(3)} V`;
+    el("valRdev").textContent    = isNaN(rDev)    ? "WAIT"   : `${rDev.toFixed(2)} °C/min`;
+    el("valVbat").textContent    = `${vbat.toFixed(2)} V`;
     el("valBattPct").textContent = `Level ${battLvl}/6 (${battPct}%)`;
-    el("valShtTemp").textContent = isNaN(shtTemp) ? "--.- °C"  : `${shtTemp.toFixed(1)} °C`;
-    el("valShtHum").textContent  = isNaN(shtHum)  ? "--.- %RH" : `${shtHum.toFixed(1)} %RH`;
+    el("valShtTemp").textContent = isNaN(shtTemp) ? "--.-- °C"  : `${shtTemp.toFixed(2)} °C`;
+    el("valShtHum").textContent  = isNaN(shtHum)  ? "--.-- %RH" : `${shtHum.toFixed(2)} %RH`;
 
+    // Record 2-decimal-place values in CSV log
     csvRows.push([
-      new Date().toISOString(), ambTemp.toFixed(2), dbpTemp.toFixed(2),
-      isNaN(rDev) ? "" : rDev.toFixed(4), vbat.toFixed(3), battPct,
-      isNaN(shtTemp) ? "" : shtTemp.toFixed(1), isNaN(shtHum) ? "" : shtHum.toFixed(1)
+      new Date().toISOString(),
+      isNaN(ambTemp) ? "" : ambTemp.toFixed(2),
+      isNaN(dbpTemp) ? "" : dbpTemp.toFixed(2),
+      isNaN(rDev)    ? "" : rDev.toFixed(2),
+      vbat.toFixed(2),
+      battPct,
+      isNaN(shtTemp) ? "" : shtTemp.toFixed(2),
+      isNaN(shtHum)  ? "" : shtHum.toFixed(2)
     ]);
     el("btnExport").textContent = `Export CSV (${csvRows.length})`;
     el("btnExport").disabled = false;
+    
+    const rssi    = dataView.byteLength >= 26 ? dataView.getInt8(25) : 0;
+    const errBits = dataView.byteLength >= 27 ? dataView.getUint8(26) : 0;
+    const seq     = dataView.byteLength >= 28 ? dataView.getUint8(27) : null;
+
+    // Detect dropped BLE notifications via rolling 0..255 sequence counter
+    if (seq !== null && lastSeq !== null) {
+      const expected = (lastSeq + 1) & 0xFF;
+      if (seq !== expected) {
+        droppedPackets += ((seq - expected + 256) & 0xFF);
+      }
+    }
+    if (seq !== null) lastSeq = seq;
+
+    // Map RSSI (-100 dBm .. -50 dBm) to 0..100% link quality
+    const rssiPct = rssi === 0 ? 0 : Math.max(0, Math.min(100, 2 * (rssi + 100)));
+
+    // Decode hardware/data error bitmask
+    const errs = [];
+    if (errBits & 0x01) errs.push("AMB");
+    if (errBits & 0x02) errs.push("DBP");
+    if (errBits & 0x04) errs.push("SHT41");
+    if (errBits & 0x08) errs.push("BLE_TX");
+    if (droppedPackets > 0) errs.push(`Drops:${droppedPackets}`);
+
+    el("valRssi").textContent     = rssi === 0 ? "-- dBm" : `${rssi} dBm (${rssiPct}%)`;
+    el("valLinkStat").textContent = `Errors: ${errs.length ? errs.join(", ") : "None"}`;
+
   }
+
 
   async function syncTime() {
     const epochSec = Math.floor(Date.now() / 1000);
@@ -222,6 +267,11 @@
   }
 
   el("btnConnect").addEventListener("click", async () => {
+    if (!navigator.bluetooth) {
+      alert("Web Bluetooth is not supported in this browser. On Android, use Chrome/Edge. On iPhone/iPad, use Bluefy app.");
+      return;
+    }
+
     try {
       bleDevice = await navigator.bluetooth.requestDevice({
         filters: [{ services: [SERVICE_UUID] }],
@@ -271,6 +321,10 @@
       if (bleDevice?.gatt?.connected) bleDevice.gatt.disconnect();
       setConnectedUI(false);
     }
+
+    let lastSeq = null;
+    let droppedPackets = 0;
+
   });
 
   el("btnExtend").addEventListener("click", async () => {
@@ -325,4 +379,3 @@
 </body>
 </html>
 			  
-

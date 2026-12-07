@@ -148,6 +148,7 @@ static void connect_callback(uint16_t conn_handle) {
   ble.connHandle     = conn_handle;
   ble.connectMs      = millis();
   ble.timeoutMs      = LOG_TIMEOUT_MS;
+  sd_ble_gap_rssi_start(conn_handle, 2, 0); // Update RSSI on >=2 dBm change
 
   // Publish fresh 8-byte challenge nonce immediately upon connection
   generateAndPublishNonce();
@@ -310,18 +311,30 @@ void setupBLE() {
   ble.initialized = true;
 }
 
-void updateBlePayloadAndNotify(const SensorPayload &p) {
+// 2. Replace updateBlePayloadAndNotify() in ble_manage.cpp:
+void updateBlePayloadAndNotify(SensorPayload &p) { // Note: non-const ref to update rssi/seq
+  if (ble.connected) {
+    int8_t liveRssi = 0;
+    uint8_t chIndex = 0;
+    if (sd_ble_gap_rssi_get(ble.connHandle, &liveRssi, &chIndex) == NRF_SUCCESS) {
+      p.rssi = liveRssi;
+    }
+  } else {
+    p.rssi = 0;
+  }
+
+  p.packetSeq++;
   dataChar.write(&p, sizeof(p));
 
   if (ble.connected && (ble.authenticated || sys.dumpEnabled)) {
     if (dataChar.notifyEnabled(ble.connHandle)) {
-      dataChar.notify(&p, sizeof(p));
-      if (sys.dumpEnabled) {
-        Serial.println("BLE Notification pushed to phone.");
+      if (!dataChar.notify(&p, sizeof(p))) {
+        p.errorFlags |= (1 << 3); // Bit 3 = BLE TX buffer/notify failure
       }
     }
   }
 }
+
 
 void notifyBleCommandDone() {
   uint8_t doneByte = CTRL_STATUS_CMD_DONE;

@@ -84,17 +84,18 @@ enum LedColor : uint8_t {
   WHITE_LED   = RED_LED | GREEN_LED | BLUE_LED
 };
 
-// 24-byte naturally aligned GATT payload sent over Data Characteristic (0x5678)
-// 28-byte naturally aligned BLE payload (25 bytes of data + 3 padding bytes)
+// 28-byte naturally aligned BLE payload
 struct SensorPayload {
-  float ambTemp;        // D0 Ambient NTC (°C)
-  float dbpTemp;        // D1 DBP NTC (°C)
-  float rDev;           // First derivative dT/dt (°C/min)
-  float batteryVoltage; // Raw VBAT (V)
-  float sht41Temp;      // Enclosure SHT41 Temp (°C, 0.1 res)
-  float sht41Humid;     // Enclosure SHT41 Humidity (%RH, 0.1 res)
-  uint8_t batteryLevel; // Bits 0..2: 3-bit battery state (0..6 -> 0%, 10%, 25%, 50%, 80%, 95%, 100%)
-  uint8_t _pad[3];      // Explicit 4-byte alignment padding
+  float ambTemp;        // Bytes 0..3:   D0 Ambient NTC (°C)
+  float dbpTemp;        // Bytes 4..7:   D1 DBP NTC (°C)
+  float rDev;           // Bytes 8..11:  First derivative dT/dt (°C/min)
+  float batteryVoltage; // Bytes 12..15: Raw VBAT (V)
+  float sht41Temp;      // Bytes 16..19: Enclosure SHT41 Temp (°C)
+  float sht41Humid;     // Bytes 20..23: Enclosure SHT41 Humidity (%RH)
+  uint8_t batteryLevel; // Byte 24:      Bits 0..2 = 3-bit battery state (0..6)
+  int8_t  rssi;         // Byte 25:      Live BLE RSSI in dBm (e.g., -65, 0 if N/A)
+  uint8_t errorFlags;   // Byte 26:      Bit 0=AmbErr, Bit 1=DbpErr, Bit 2=ShtErr, Bit 3=TxDrop
+  uint8_t packetSeq;    // Byte 27:      Rolling 0..255 packet counter for drop detection
 };
 
 // Rolling 24-hour min/max trackers (reset at UTC/local midnight)
@@ -179,7 +180,7 @@ uint8_t batteryLevelToPercent(uint8_t level);
 
 // ble_manage.cpp: SoftDevice GATT setup, auth callbacks, & beacon bursts
 void setupBLE();
-void updateBlePayloadAndNotify(const SensorPayload &p);
+void updateBlePayloadAndNotify(SensorPayload &p);
 void manageBleAdvertisingAndSession();
 void notifyBleCommandDone();
 

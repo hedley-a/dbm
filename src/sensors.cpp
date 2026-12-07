@@ -160,10 +160,10 @@ static float readBatteryVoltage() {
   }
   float avgAdc = adcSum / 4.0f;
   digitalWrite(VBAT_ENABLE, HIGH);
+  NRF_SAADC->ENABLE = 0; // Power down SAADC for minimum sleep current
 
-  // XIAO divider ratio: 1M + 510k -> 1510 / 510; 3.6V full-scale reference
-  return (avgAdc / 4096.0f) * 3.6f * (1510.0f / 510.0f);
-  NRF_SAADC->ENABLE = 0;
+  // XIAO divider ratio: 1M + 510k -> 1510 / 510; 3.0V full-scale reference (AR_INTERNAL_3_0)
+  return (avgAdc / 4096.0f) * 3.0f * (1510.0f / 510.0f);
 }
 
 static uint8_t sht41Crc8(const uint8_t *data, size_t len) {
@@ -241,6 +241,10 @@ void sampleFastSensors(SensorPayload &p, uint32_t sampleTimestampMs) {
   measureNtcBurst(p.ambTemp, p.dbpTemp);
   updateDbpDerivative(p.dbpTemp, sampleTimestampMs);
   p.rDev = rDevValid ? latestR_dev : NAN;
+
+  // Update NTC fault bits (Bit 0 = Ambient, Bit 1 = DBP)
+  if (p.ambTemp <= -90.0f) p.errorFlags |= (1 << 0); else p.errorFlags &= ~(1 << 0);
+  if (p.dbpTemp <= -90.0f) p.errorFlags |= (1 << 1); else p.errorFlags &= ~(1 << 1);
 }
 
 void sampleSlowSensors(SensorPayload &p) {
@@ -259,6 +263,11 @@ void sampleSlowSensors(SensorPayload &p) {
 
   p.batteryVoltage = readBatteryVoltage();
   readSHT41TempHumid(p.sht41Temp, p.sht41Humid);
+  if (isnan(p.sht41Temp) || isnan(p.sht41Humid)) {
+    p.errorFlags |= (1 << 2);  // Bit 2 = SHT41 I2C/CRC fault
+  } else {
+    p.errorFlags &= ~(1 << 2);
+  }
   p.batteryLevel   = getBatteryLevelPersisted(p.batteryVoltage,
                                               isnan(p.sht41Temp) ? 20.0f : p.sht41Temp);
   updateDailyStats(p.sht41Temp, p.sht41Humid, p.batteryVoltage);

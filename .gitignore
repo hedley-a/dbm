@@ -11,3 +11,5 @@
 Thumbs.db
 *.png
 *.pdf
+
+include/secrets.h
