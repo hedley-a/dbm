@@ -144,8 +144,7 @@ static bool verifyChallengeResponse(const uint8_t* clientResp, uint16_t len) {
 // ============================================================================
 static void connect_callback(uint16_t conn_handle) {
   ble.connected      = true;
-  //ble.authenticated  = false;
-  ble.authenticated  = true; // TESTING: auto-authenticate for now to avoid repeated challenge-response during development
+  ble.authenticated  = false; // Strict SHA-256 challenge-response required
   ble.oneMinWarnSent = false;
   ble.connHandle     = conn_handle;
   ble.connectMs      = millis();
@@ -170,7 +169,6 @@ static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
 }
 
-/*
 // Blocks GATT reads of sensor data until challenge-response succeeds
 static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, ble_gatts_evt_read_t* req) {
   (void)chr;
@@ -181,15 +179,13 @@ static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, bl
                                     : BLE_GATT_STATUS_ATTERR_READ_NOT_PERMITTED;
   sd_ble_gatts_rw_authorize_reply(conn_hdl, &reply);
 }
-*/
-
+/*
+//DEBUG CONNECTION: For testing, we can skip the challenge-response and auto-authenticate on connect. Uncomment the following line to enable this
 static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
   (void)conn_hdl; (void)chr; (void)data; (void)len;
   ble.authenticated = true;
 }
-
-/*
-DEBUG CONNECTION: For testing, we can skip the challenge-response and auto-authenticate on connect. Uncomment the following line to enable this behavior.
+*/
 // Verifies 8-byte SHA-256 response written by client; disconnects on mismatch
 static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
   (void)chr;
@@ -205,7 +201,6 @@ static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* da
   }
 }
 
-*/
 
 // Handles authenticated control commands from the mobile app
 static void control_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t* data, uint16_t len) {
@@ -285,6 +280,7 @@ void setupBLE() {
   dataChar.setProperties(CHR_PROPS_READ | CHR_PROPS_NOTIFY);
   dataChar.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   dataChar.setFixedLen(sizeof(SensorPayload));
+  dataChar.setReadAuthorizeCallback(data_read_authorize_cb); // Re-enabled!
   dataChar.begin();
 
   if (sys.dumpEnabled) { Serial.println("BLE 5: authChar & controlChar..."); Serial.flush(); }
