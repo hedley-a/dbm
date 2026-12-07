@@ -67,7 +67,6 @@ Aligned to version 0.1.0 of the firmware.
     <button id="btnExtend" class="secondary" disabled>+5 Min Session</button>
     <button id="btnDownload" class="secondary" disabled>Download Logs</button>
     <button id="btnConfig" class="secondary" disabled>Config</button>
-    <button id="btnExport" class="secondary" disabled>Export CSV (0)</button>
     <button id="btnDisconnect" class="danger" disabled>Disconnect</button>
   </div>
 
@@ -137,7 +136,6 @@ Aligned to version 0.1.0 of the firmware.
   const BATT_PCT_MAP = new Uint8Array([0, 10, 25, 50, 80, 95, 100]);
 
   let bleDevice = null, dataChar = null, authChar = null, ctrlChar = null;
-  let csvRows = [];
   let lastSeq = null;
   let rxMissedPackets = 0;
 
@@ -331,18 +329,6 @@ Aligned to version 0.1.0 of the firmware.
     const errText = decodeErrors(p.errorFlags, p.txDropCount);
     el("valLinkStat").textContent = `Quality: ${quality} | Up: ${formatUptime(p.uptimeSec)} | Errors: ${errText}`;
 
-    // Append to CSV export buffer
-    csvRows.push([
-      new Date().toISOString(),
-      p.ambTemp.toFixed(2), p.dbpTemp.toFixed(2),
-      Number.isNaN(p.rDev) ? "" : p.rDev.toFixed(4),
-      p.batteryVoltage.toFixed(3), pct,
-      Number.isNaN(p.sht41Temp) ? "" : p.sht41Temp.toFixed(1),
-      Number.isNaN(p.sht41Humid) ? "" : p.sht41Humid.toFixed(1),
-      p.rssi, p.uptimeSec, p.errorFlags
-    ].join(","));
-    el("btnExport").textContent = `Export CSV (${csvRows.length})`;
-    el("btnExport").disabled = false;
   }
 
   function handleControlNotification(event) {
@@ -417,17 +403,6 @@ Aligned to version 0.1.0 of the firmware.
     payload.set(nameBytes, 1);
     await ctrlChar.writeValue(payload);
     el("configDialog").close();
-  });
-
-  el("btnExport").addEventListener("click", () => {
-    const header = "Timestamp_ISO,Amb_C,DBP_C,Rate_C_min,VBAT_V,Batt_Pct,Enc_Temp_C,Enc_RH,RSSI_dBm,Uptime_s,ErrorFlags\n";
-    const blob   = new Blob([header + csvRows.join("\n")], { type: "text/csv" });
-    const url    = URL.createObjectURL(blob);
-    const a      = document.createElement("a");
-    a.href       = url;
-    a.download   = `dbl_log_${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
   });
 
   el("btnDisconnect").addEventListener("click", () => {

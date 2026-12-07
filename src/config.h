@@ -34,7 +34,7 @@ constexpr uint8_t FW_VER_PATCH = 0;
 #endif
 
 constexpr uint32_t CONNECTED_INTERVAL_MS = 5000UL; // 5s live GATT notification cadence
-constexpr uint32_t ADV_BURST_MS          = 10000UL;  // 10000ms BLE beacon burst per wake cycle
+constexpr uint32_t ADV_BURST_MS          = 7500UL;  // 7500ms BLE beacon burst per wake cycle
 constexpr uint32_t FAST_SENSOR_INTERVAL_MS = 60000UL;  // 60s NTC burst cadence (field)
 constexpr uint32_t LOG_TIMEOUT_MS = 180000UL;  // 180S (3m) max BLE session timeout before disconnect
 constexpr uint8_t  BLE_COOLDOWN          = 1;      // Number of 30s loops to skip after disconnect
