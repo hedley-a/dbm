@@ -1,8 +1,8 @@
 <!--
 This is the web-based dashboard for the DBL BLE Logger. 
 It connects to the logger via Web Bluetooth, displays live sensor data, 
-and allows configuration and data export. Now with 40 byte  payload size 
-~Aligned to version 0.0.7 of the firmware.
+and allows configuration and data export. 40-byte payload size.
+Aligned to version 0.1.0 of the firmware.
 -->
 
 <!DOCTYPE html>
@@ -10,7 +10,7 @@ and allows configuration and data export. Now with 40 byte  payload size
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DBL-ver.x.x.x.</title>
+  <title>DBL-ver.0.1.0</title>
   <style>
     :root {
       --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8;
@@ -50,7 +50,7 @@ and allows configuration and data export. Now with 40 byte  payload size
 <div class="container">
   <header>
     <div>
-      <h1>DBL-ver.x.x.x</h1>
+      <h1>DBL-ver.0.1.0</h1>
       <div class="status-bar">
         <span id="utcStatus">UTC Sync: Waiting...</span>
         <span id="connBadge" class="badge">Disconnected</span>
@@ -100,14 +100,14 @@ and allows configuration and data export. Now with 40 byte  payload size
     <div class="card">
       <div class="label">BLE Link &amp; Diagnostics</div>
       <div class="value" id="valRssi">00 dBm</div>
-    <div class="sub" id="valLinkStat">Quality: -- | Errors: None</div>
-   </div>
+      <div class="sub" id="valLinkStat">Quality: -- | Errors: None</div>
+    </div>
   </div>
 </div>
 
 <!-- Passcode-Protected Setup / Config Modal -->
 <dialog id="configDialog">
-  <h3 style="margin-top:0;">DBL-ver.x.x.x Configuration</h3>
+  <h3 style="margin-top:0;">DBL-ver.0.1.0 Configuration</h3>
   <p style="font-size:0.85rem; color:var(--muted);">Sends <code>CTRL_CMD_START_SETUP (0x06)</code> to enter SETUP state.</p>
   <label style="display:block; font-size:0.85rem; margin-bottom:0.35rem;">Optional Custom Device Name (max 15 chars):</label>
   <input type="text" id="cfgDeviceName" maxlength="15" placeholder="e.g. Logger-Lab1" style="width:100%;" />
@@ -116,6 +116,7 @@ and allows configuration and data export. Now with 40 byte  payload size
     <button id="btnSendCfg">Send Config</button>
   </div>
 </dialog>
+
 <script>
   const DASHBOARD_VER = "0.1.0";
   document.title = `DBL-ver.${DASHBOARD_VER}`;
@@ -208,7 +209,6 @@ and allows configuration and data export. Now with 40 byte  payload size
       const buf = await window.crypto.subtle.digest("SHA-256", msgBytes);
       return new Uint8Array(buf);
     }
-    // Fallback for non-HTTPS / file:// contexts
     const K = [
       0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
       0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -399,250 +399,44 @@ and allows configuration and data export. Now with 40 byte  payload size
     }
   });
 
-  function setConnectedUI(connected, name = "") {
-    const badge = el("connBadge");
-    badge.textContent = connected ? `Connected (${name})` : "Disconnected";
-    badge.classList.toggle("connected", connected);
-
-    el("btnConnect").disabled    = connected;
-    el("btnExtend").disabled     = !connected;
-    el("btnDownload").disabled   = !connected;
-    el("btnConfig").disabled     = !connected;
-    el("btnDisconnect").disabled = !connected;
-
-    if (!connected) resetDisplayToZero();
-  }
-
-  async function authenticateLogger(authCharacteristic, fleetSecret) {
-    const nonceView = await authCharacteristic.readValue();
-    const nonceBytes = new Uint8Array(nonceView.buffer, nonceView.byteOffset, nonceView.byteLength);
-
-    const secretBytes = new TextEncoder().encode(fleetSecret);
-    const msg = new Uint8Array(nonceBytes.length + secretBytes.length);
-    msg.set(nonceBytes, 0);
-    msg.set(secretBytes, nonceBytes.length);
-
-    const hashBuf = await crypto.subtle.digest("SHA-256", msg);
-    const response8B = new Uint8Array(hashBuf, 0, 8);
-    await authCharacteristic.writeValueWithResponse(response8B);
-  }
-
-  function handleDataUpdate(dataView) {
-    if (dataView.byteLength < 25) return;
-
-    const ambTemp  = dataView.getFloat32(0, true);
-    const dbpTemp  = dataView.getFloat32(4, true);
-    const rDev     = dataView.getFloat32(8, true);
-    const vbat     = dataView.getFloat32(12, true);
-    const shtTemp  = dataView.getFloat32(16, true);
-    const shtHum   = dataView.getFloat32(20, true);
-    const battLvl  = dataView.getUint8(24) & 0x07;
-    const battPct  = BATT_PCT_MAP[battLvl] ?? 0;
-
-    // Format all live card readings to 2 decimal places
-    el("valAmb").textContent     = isNaN(ambTemp) ? "ERR °C" : `${ambTemp.toFixed(2)} °C`;
-    el("valDbp").textContent     = isNaN(dbpTemp) ? "ERR °C" : `${dbpTemp.toFixed(2)} °C`;
-    el("valRdev").textContent    = isNaN(rDev)    ? "WAIT"   : `${rDev.toFixed(2)} °C/min`;
-    el("valVbat").textContent    = `${vbat.toFixed(2)} V`;
-    el("valBattPct").textContent = `Level ${battLvl}/6 (${battPct}%)`;
-    el("valShtTemp").textContent = isNaN(shtTemp) ? "--.-- °C"  : `${shtTemp.toFixed(2)} °C`;
-    el("valShtHum").textContent  = isNaN(shtHum)  ? "--.-- %RH" : `${shtHum.toFixed(2)} %RH`;
-
-    // Record 2-decimal-place values in CSV log
-    csvRows.push([
-      new Date().toISOString(),
-      isNaN(ambTemp) ? "" : ambTemp.toFixed(2),
-      isNaN(dbpTemp) ? "" : dbpTemp.toFixed(2),
-      isNaN(rDev)    ? "" : rDev.toFixed(2),
-      vbat.toFixed(2),
-      battPct,
-      isNaN(shtTemp) ? "" : shtTemp.toFixed(2),
-      isNaN(shtHum)  ? "" : shtHum.toFixed(2)
-    ]);
-    el("btnExport").textContent = `Export CSV (${csvRows.length})`;
-    el("btnExport").disabled = false;
-    
-    const rssi    = dataView.byteLength >= 26 ? dataView.getInt8(25) : 0;
-    const errBits = dataView.byteLength >= 27 ? dataView.getUint8(26) : 0;
-    const seq     = dataView.byteLength >= 28 ? dataView.getUint8(27) : null;
-
-    // Detect dropped BLE notifications via rolling 0..255 sequence counter
-    if (seq !== null && lastSeq !== null) {
-      const expected = (lastSeq + 1) & 0xFF;
-      if (seq !== expected) {
-        droppedPackets += ((seq - expected + 256) & 0xFF);
-      }
-    }
-    if (seq !== null) lastSeq = seq;
-
-    // Map RSSI (-100 dBm .. -50 dBm) to 0..100% link quality
-    const rssiPct = rssi === 0 ? 0 : Math.max(0, Math.min(100, 2 * (rssi + 100)));
-
-    // Decode hardware/data error bitmask
-    const errs = [];
-    if (errBits & 0x01) errs.push("AMB");
-    if (errBits & 0x02) errs.push("DBP");
-    if (errBits & 0x04) errs.push("SHT41");
-    if (errBits & 0x08) errs.push("BLE_TX");
-    if (droppedPackets > 0) errs.push(`Drops:${droppedPackets}`);
-
-    el("valRssi").textContent     = rssi === 0 ? "-- dBm" : `${rssi} dBm (${rssiPct}%)`;
-    el("valLinkStat").textContent = `Errors: ${errs.length ? errs.join(", ") : "None"}`;
-
-  }
-
-  function parseSensorPayload(dataView) {
-  if (dataView.byteLength < 40) return null;
-
-  return {
-    ambTemp:        dataView.getFloat32(0, true),
-    dbpTemp:        dataView.getFloat32(4, true),
-    rDev:           dataView.getFloat32(8, true),
-    batteryVoltage: dataView.getFloat32(12, true),
-    sht41Temp:      dataView.getFloat32(16, true),
-    sht41Humid:     dataView.getFloat32(20, true),
-    uptimeSec:      dataView.getUint32(24, true),
-    txDropCount:    dataView.getUint16(28, true),
-    batteryLevel:   dataView.getUint8(30),
-    rssi:           dataView.getInt8(31),
-    errorFlags:     dataView.getUint8(32),
-    packetSeq:      dataView.getUint8(33),
-    version:        `${dataView.getUint8(34)}.${dataView.getUint8(35)}.${dataView.getUint8(36)}`
-  };
-}
-
-
-  async function syncTime() {
-    const epochSec = Math.floor(Date.now() / 1000);
-    const buf = new ArrayBuffer(5);
-    const view = new DataView(buf);
-    view.setUint8(0, CTRL_CMD_SYNC_TIME);
-    view.setUint32(1, epochSec, true);
-    await ctrlChar.writeValueWithResponse(buf);
-    el("utcStatus").textContent = `Synced: ${new Date(epochSec * 1000).toLocaleTimeString()}`;
-  }
-
-  el("btnConnect").addEventListener("click", async () => {
-    try {
-      bleDevice = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [SERVICE_UUID] }],
-        optionalServices: [SERVICE_UUID]
-      });
-      bleDevice.addEventListener("gattserverdisconnected", () => setConnectedUI(false));
-
-      const server  = await bleDevice.gatt.connect();
-      const service = await server.getPrimaryService(SERVICE_UUID);
-
-      dataChar = await service.getCharacteristic(DATA_UUID);
-      authChar = await service.getCharacteristic(AUTH_UUID);
-      ctrlChar = await service.getCharacteristic(CTRL_UUID);
-
-      await authenticateLogger(authChar);
-
-      await dataChar.startNotifications();
-      dataChar.addEventListener("characteristicvaluechanged", handleDataNotification);
-
-      await ctrlChar.startNotifications();
-      ctrlChar.addEventListener("characteristicvaluechanged", handleControlNotification);
-
-      setConnectedUI(true, bleDevice.name || "Logger");
-      await syncTime();
-
-      // Trigger an initial read so UI populates immediately without waiting 5s
-      const initialVal = await dataChar.readValue();
-      handleDataNotification({ target: { value: initialVal } });
-    } catch (err) {
-      console.error("BLE Connect Error:", err);
-      alert(`Connection failed: ${err.message}`);
-    }
-  });
-
-      // 3. Sync wall-clock time & read initial sensor payload
-      await syncTime();
-      const initialVal = await dataChar.readValue();
-      handleDataUpdate(initialVal);
-
-      // 4. Subscribe to 5s live SensorPayload notifications
-      await dataChar.startNotifications();
-      dataChar.addEventListener("characteristicvaluechanged", (e) => {
-        handleDataUpdate(e.target.value);
-      });
-
-      setConnectedUI(true, bleDevice.name || "Logger");
-    } catch (err) {
-      console.error("BLE Connection failed:", err);
-      alert(`Connection failed: ${err.message}`);
-      if (bleDevice?.gatt?.connected) bleDevice.gatt.disconnect();
-      setConnectedUI(false);
-    }
-
-    let lastSeq = null;
-    let droppedPackets = 0;
-
-  });
-
   el("btnExtend").addEventListener("click", async () => {
-    if (ctrlChar) await ctrlChar.writeValueWithResponse(new Uint8Array([CTRL_CMD_EXTEND_5MIN]));
+    await ctrlChar.writeValue(new Uint8Array([CTRL_CMD_EXTEND_5MIN]));
   });
 
   el("btnDownload").addEventListener("click", async () => {
-    if (!ctrlChar) return;
-    await ctrlChar.writeValueWithResponse(new Uint8Array([CTRL_CMD_START_DWNLD, 0x00]));
+    await ctrlChar.writeValue(new Uint8Array([CTRL_CMD_START_DWNLD, 0x00]));
   });
 
-  el("btnConfig").addEventListener("click", () => {
-    const entered = prompt("Enter Configuration Passcode:");
-    if (entered === null) return;
-    if (entered !== CONFIG_PASSCODE) {
-      alert("Invalid Configuration Passcode.");
-      return;
-    }
-    el("configDialog").showModal();
-  });
-
+  el("btnConfig").addEventListener("click", () => el("configDialog").showModal());
   el("btnCancelCfg").addEventListener("click", () => el("configDialog").close());
 
   el("btnSendCfg").addEventListener("click", async () => {
-    if (!ctrlChar) return;
-    const nameStr = el("cfgDeviceName").value.trim();
-    const nameBytes = new TextEncoder().encode(nameStr);
-    const pkt = new Uint8Array(1 + nameBytes.length);
-    pkt[0] = CTRL_CMD_START_SETUP;
-    pkt.set(nameBytes, 1);
-
-    await ctrlChar.writeValueWithResponse(pkt);
+    const nameBytes = new TextEncoder().encode(el("cfgDeviceName").value.trim().slice(0, 15));
+    const payload   = new Uint8Array(1 + nameBytes.length);
+    payload[0] = CTRL_CMD_START_SETUP;
+    payload.set(nameBytes, 1);
+    await ctrlChar.writeValue(payload);
     el("configDialog").close();
   });
 
   el("btnExport").addEventListener("click", () => {
-    const header = "Timestamp,AmbTemp_C,DbpTemp_C,Rate_C_min,VBAT_V,Batt_Pct,SHT_Temp_C,SHT_RH\n";
-    const csv = header + csvRows.map((r) => r.join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${APP_VERSION}_${Date.now()}.csv`;
+    const header = "Timestamp_ISO,Amb_C,DBP_C,Rate_C_min,VBAT_V,Batt_Pct,Enc_Temp_C,Enc_RH,RSSI_dBm,Uptime_s,ErrorFlags\n";
+    const blob   = new Blob([header + csvRows.join("\n")], { type: "text/csv" });
+    const url    = URL.createObjectURL(blob);
+    const a      = document.createElement("a");
+    a.href       = url;
+    a.download   = `dbl_log_${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   });
 
   el("btnDisconnect").addEventListener("click", () => {
-    if (bleDevice?.gatt?.connected) bleDevice.gatt.disconnect();
+    if (bleDevice && bleDevice.gatt.connected) {
+      bleDevice.gatt.disconnect();
+    }
+    setConnectedUI(false);
   });
 </script>
 </body>
 </html>
 
-<!--
-### Key Fixes Included Above
-* Automatic Firmware Version Display:** Updates `<h1>` from `DBL-ver.0.0.6` to the actual 
-- verMajor.verMinor.verPatch`  reported by the connected logger.
-* Immediate Read on Connect:** Calls `dataChar.readValue()` right after subscribing 
-- so you don't sit looking at `00.00` for up to 5 seconds waiting for the first notification.
-* Graceful `NaN` / Fault Handling:** Displays `WAIT (3 pts)` while `dT/dt` is collecting its first 3 samples
-- , and `FAULT` if a thermistor or the SHT41 disconnects.
-* Works with Both Dev & Prod Auth:** `authenticateLogger()` checks `authCharacteristic.properties.read` 
-- so it works right now while `authChar` is write-only in your firmware, and automatically switches 
-- to full SHA-256 nonce challenge-response once you enable `CHR_PROPS_READ | CHR_PROPS_WRITE`.
-
--->
