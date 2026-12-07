@@ -30,11 +30,11 @@ constexpr uint8_t FW_VER_PATCH = 0;
 #else
   constexpr uint32_t LOOP_INTERVAL_MS        = 60000UL;  // 60s main loop cadence (field BLE advert burst)
   constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 600000UL; // 10m VBAT + SHT41 cadence (field)
-  constexpr uint32_t AUTH_TIMEOUT_MS         = 10000UL;   // 10s auth window for mobile app
+  constexpr uint32_t AUTH_TIMEOUT_MS         = 15000UL;   // 15s auth window for mobile app
 #endif
 
 constexpr uint32_t CONNECTED_INTERVAL_MS = 5000UL; // 5s live GATT notification cadence
-constexpr uint32_t ADV_BURST_MS          = 7500UL;  // 7500ms BLE beacon burst per wake cycle
+constexpr uint32_t ADV_BURST_MS          = 10000UL;  // 10000ms BLE beacon burst per wake cycle
 constexpr uint32_t FAST_SENSOR_INTERVAL_MS = 60000UL;  // 60s NTC burst cadence (field)
 constexpr uint32_t LOG_TIMEOUT_MS = 180000UL;  // 180S (3m) max BLE session timeout before disconnect
 constexpr uint8_t  BLE_COOLDOWN          = 1;      // Number of 30s loops to skip after disconnect

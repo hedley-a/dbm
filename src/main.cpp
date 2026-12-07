@@ -130,7 +130,7 @@ void setup() {
   if (isDebugSwitchClosed()) {
     enterDumpMode(true); // Enables UART0, starts Serial, & sets sys.dumpEnabled = true
   } else {
-    NRF_UART0->ENABLE = 0;
+    //NRF_UART0->ENABLE = 0; 
   }
 
   // 3. Initialize I2C bus and SoftDevice BLE peripheral stack

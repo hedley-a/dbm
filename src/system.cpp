@@ -182,7 +182,7 @@ void enterDumpMode(bool onBoot) {
 
   if (onBoot) loadSnapshotsFromFlash();
 
-  NRF_UART0->ENABLE = UART_ENABLE_ENABLE_Enabled;
+  // NRF_UART0->ENABLE = UART_ENABLE_ENABLE_Enabled;
   Serial.begin(115200);
 
   for (int i = 0; i < 6; i++) {
@@ -211,7 +211,7 @@ static void exitDumpMode() {
     Bluefruit.Advertising.stop();
   }
   Serial.end();
-  NRF_UART0->ENABLE = 0;
+  // NRF_UART0->ENABLE = 0;
   armZeroPowerSenseWake();
 }
 

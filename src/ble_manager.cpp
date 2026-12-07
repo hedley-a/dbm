@@ -258,6 +258,9 @@ static void control_write_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint8_t*
 // ============================================================================
 // PUBLIC BLE API
 // ============================================================================
+// ============================================================================
+// PUBLIC BLE API
+// ============================================================================
 void setupBLE() {
   if (sys.dumpEnabled) { Serial.println("BLE 1: config..."); Serial.flush(); }
 
@@ -268,14 +271,12 @@ void setupBLE() {
   if (sys.dumpEnabled) { Serial.println("BLE 2: begin..."); Serial.flush(); }
   Bluefruit.begin();
   Bluefruit.Periph.clearBonds();
-  sd_power_dcdc_mode_set(NRF_POWER_DCDC_ENABLE);
   Bluefruit.setTxPower(0);
   loadDeviceName();
   Bluefruit.setName(deviceName);
 
   Bluefruit.Periph.setConnectCallback(connect_callback);
   Bluefruit.Periph.setDisconnectCallback(disconnect_callback);
-  //Bluefruit.Security.setSecuredCallback(secured_callback);
 
   if (sys.dumpEnabled) { Serial.println("BLE 3: service..."); Serial.flush(); }
   loggerService.begin();
@@ -284,15 +285,15 @@ void setupBLE() {
   dataChar.setProperties(CHR_PROPS_READ | CHR_PROPS_NOTIFY);
   dataChar.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   dataChar.setFixedLen(sizeof(SensorPayload));
-  //dataChar.setReadAuthorizeCallback(data_read_authorize_cb);
   dataChar.begin();
 
   if (sys.dumpEnabled) { Serial.println("BLE 5: authChar & controlChar..."); Serial.flush(); }
   authChar.setProperties(CHR_PROPS_WRITE | CHR_PROPS_READ);
   authChar.setPermission(SECMODE_OPEN, SECMODE_OPEN);
-  authChar.setFixedLen(AUTH_NONCE_LEN); // 8 bytes for both Read (nonce) and Write (response
+  authChar.setFixedLen(AUTH_NONCE_LEN); // 8 bytes for both Read (nonce) and Write (response)
   authChar.setWriteCallback(auth_write_cb);
   authChar.begin();
+  generateAndPublishNonce(); // Pre-load initial 8-byte nonce so characteristic is valid before connect
 
   controlChar.setProperties(CHR_PROPS_WRITE | CHR_PROPS_NOTIFY);
   controlChar.setPermission(SECMODE_OPEN, SECMODE_OPEN);
@@ -300,18 +301,19 @@ void setupBLE() {
   controlChar.setWriteCallback(control_write_cb);
   controlChar.begin();
 
-  // Configure advertising packet (128-bit/16-bit service UUID) + scan response (name)
+  // Configure primary advertising packet (flags + 16-bit service UUID + device name)
   Bluefruit.Advertising.clearData();
   Bluefruit.ScanResponse.clearData();
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addService(loggerService);
-  Bluefruit.ScanResponse.addName();
+  Bluefruit.Advertising.addName(); // Included directly in primary ADV packet for reliable Web Bluetooth discovery
 
   Bluefruit.Advertising.restartOnDisconnect(false);
-  Bluefruit.Advertising.setInterval(160, 160); // 100ms fast advertising interval (0.625ms units)
-  Bluefruit.Advertising.setFastTimeout(3);
+  Bluefruit.Advertising.setInterval(160, 160); // 100ms advertising interval (0.625ms units)
+  Bluefruit.Advertising.setFastTimeout(0);     // Stay in fast advertising until explicitly stopped
   ble.initialized = true;
 }
+
 
 void updateBlePayloadAndNotify(SensorPayload &p) {
   if (ble.connected) {
