@@ -332,11 +332,13 @@ Aligned to version 0.1.0 of the firmware.
   }
 
   function handleControlNotification(event) {
-    const opcode = event.target.value.getUint8(0);
+    const dv = event.target.value;
+    const opcode = dv.getUint8(0);
     if (opcode === CTRL_STATUS_WARN_1MIN) {
       alert("Warning: Logger BLE session will auto-disconnect in 1 minute. Click '+5 Min Session' to stay connected.");
     } else if (opcode === CTRL_STATUS_CMD_DONE) {
-      console.log("Logger acknowledged command complete.");
+      const deviceUptimeMins = dv.byteLength >= 5 ? dv.getUint32(1, true) : 0;
+      exportDownloadedPagesToCsv(deviceUptimeMins);
     }
   }
 
@@ -349,6 +351,108 @@ Aligned to version 0.1.0 of the firmware.
     await ctrlChar.writeValue(buf);
     el("utcStatus").textContent = `UTC Sync: ${new Date(epochSec * 1000).toISOString().slice(11, 19)}Z`;
   }
+
+    const LOG_STREAM_UUID = 0x567B;
+  let logStreamChar = null;
+  let rxChunks = [];
+
+  // Reassembles 128-byte chunks into 256-byte FlashPages
+  function handleLogStreamNotification(event) {
+    const chunk = new Uint8Array(
+      event.target.value.buffer,
+      event.target.value.byteOffset,
+      event.target.value.byteLength
+    );
+    rxChunks.push(chunk);
+    const totalBytes = rxChunks.reduce((sum, c) => sum + c.length, 0);
+    el("btnDownload").textContent = `Downloading (${Math.floor(totalBytes / 256)} hrs)...`;
+  }
+
+  // Unpacks one 256-byte FlashPage (60 x 32-bit records + 4 quarterly RH bytes)
+  function unpackFlashPage(pageBytes, phoneSyncEpoch, deviceUptimeMins) {
+    const dv = new DataView(pageBytes.buffer, pageBytes.byteOffset, 256);
+
+    let syncEpoch     = dv.getUint32(0, true);
+    const startIdx    = dv.getUint8(4) | (dv.getUint8(5) << 8) | (dv.getUint8(6) << 16);
+    const sessionId   = dv.getUint8(7);
+    const batteryV    = (2000 + dv.getUint8(8) * 10) / 1000;
+    const pageFlags   = dv.getUint8(9);
+    const humidQtr    = [dv.getUint8(10), dv.getUint8(11), dv.getUint8(12), dv.getUint8(13)];
+
+    // Backward-anchor unanchored hard-reset sessions using phone clock + device uptime
+    if (syncEpoch === 0xFFFFFFFF) {
+      syncEpoch = phoneSyncEpoch - (deviceUptimeMins * 60);
+    }
+
+    const rows = [];
+    for (let i = 0; i < 60; i++) {
+      const word = dv.getUint32(14 + (i * 4), true);
+      if (word === 0xFFFFFFFF) break; // Reached unwritten tail of partial page
+
+      const rawSht    = word & 0x3FF;                  // Bits 0..9 (10-bit unsigned)
+      let rawAmbDelta = (word >> 10) & 0xFF;           // Bits 10..17 (8-bit signed @ 0.2°C)
+      if (rawAmbDelta & 0x80) rawAmbDelta -= 256;
+      let rawDbpDelta = (word >> 18) & 0xFF;           // Bits 18..25 (8-bit signed @ 0.1°C)
+      if (rawDbpDelta & 0x80) rawDbpDelta -= 256;
+      const rebooted  = (word >> 26) & 0x01;           // Bit 26
+      const zderFlags = (word >> 27) & 0x0F;           // Bits 27..30
+
+      const shtFault  = (rawSht === 1023);
+      const shtTemp   = shtFault ? null : ((rawSht * 0.1) - 40.0);
+      const ambTemp   = (shtFault || rawAmbDelta === -128) ? null : (shtTemp + rawAmbDelta * 0.2);
+      const dbpTemp   = (shtFault || rawDbpDelta === -128) ? null : (shtTemp + rawDbpDelta * 0.1);
+
+      const rawRh     = humidQtr[Math.floor(i / 15)];
+      const encRh     = (rawRh === 255) ? "" : (rawRh * 0.5).toFixed(1);
+      const tsIso     = new Date((syncEpoch + (startIdx + i) * 60) * 1000).toISOString();
+
+      rows.push([
+        tsIso,
+        sessionId,
+        shtTemp === null ? "" : shtTemp.toFixed(1),
+        ambTemp === null ? "" : ambTemp.toFixed(1),
+        dbpTemp === null ? "" : dbpTemp.toFixed(1),
+        encRh,
+        batteryV.toFixed(2),
+        zderFlags,
+        rebooted,
+        pageFlags
+      ].join(","));
+    }
+    return rows;
+  }
+
+  function exportDownloadedPagesToCsv(deviceUptimeMins) {
+    const totalBytes = rxChunks.reduce((sum, c) => sum + c.length, 0);
+    const fullBuf = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const c of rxChunks) {
+      fullBuf.set(c, offset);
+      offset += c.length;
+    }
+
+    const phoneSyncEpoch = Math.floor(Date.now() / 1000);
+    const header = "Timestamp_ISO,Session_ID,SHT41_C,Amb_C,DBP_C,Enc_RH_Pct,VBAT_V,ZDER_State,Rebooted,PageFlags\n";
+    const allRows = [];
+
+    for (let pos = 0; pos + 256 <= fullBuf.length; pos += 256) {
+      const pageSlice = fullBuf.subarray(pos, pos + 256);
+      allRows.push(...unpackFlashPage(pageSlice, phoneSyncEpoch, deviceUptimeMins));
+    }
+
+    const blob = new Blob([header + allRows.join("\n")], { type: "text/csv" });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement("a");
+    a.href     = url;
+    a.download = `dbl_flash_log_${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    rxChunks = [];
+    el("btnDownload").textContent = "Download Logs";
+    el("btnDownload").disabled = false;
+  }
+
 
   el("btnConnect").addEventListener("click", async () => {
     try {
@@ -364,6 +468,10 @@ Aligned to version 0.1.0 of the firmware.
       dataChar = await service.getCharacteristic(DATA_UUID);
       authChar = await service.getCharacteristic(AUTH_UUID);
       ctrlChar = await service.getCharacteristic(CTRL_UUID);
+      logStreamChar = await service.getCharacteristic(LOG_STREAM_UUID);
+      await logStreamChar.startNotifications();
+      logStreamChar.addEventListener("characteristicvaluechanged", handleLogStreamNotification);
+
 
       await authenticateLogger(authChar);
 
@@ -390,6 +498,9 @@ Aligned to version 0.1.0 of the firmware.
   });
 
   el("btnDownload").addEventListener("click", async () => {
+    rxChunks = [];
+    el("btnDownload").disabled = true;
+    el("btnDownload").textContent = "Starting download...";
     await ctrlChar.writeValue(new Uint8Array([CTRL_CMD_START_DWNLD, 0x00]));
   });
 

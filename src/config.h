@@ -3,6 +3,7 @@
 #pragma once
 #include <Arduino.h>
 #include <bluefruit.h>
+#include <Adafruit_SPIFlash.h>
 #include <cstdint> // Ensures uint8_t is recognized
 #include "secrets.h"  // Contains BLE passcode & fleet secret key (not in GitHub)
 
@@ -173,6 +174,8 @@ extern SystemFlags sys;
 extern BleSession ble;
 extern SensorPayload payload;
 extern DailyStats dailyStats;
+extern Adafruit_FlashTransport_QSPI flashTransport;
+extern Adafruit_SPIFlash flash;
 
 extern TaskHandle_t loopTaskHandle; // FreeRTOS handle used to wake main loop from ISRs/BLE
 extern uint32_t nextWakeMs;         // Target timestamp for next main loop iteration
@@ -200,6 +203,10 @@ void setupBLE();
 void updateBlePayloadAndNotify(SensorPayload &p);
 void manageBleAdvertisingAndSession();
 void notifyBleCommandDone();
+bool streamLogsStep(); // Streams next stored FlashPage over 0x567B; returns true when finished
+
+// storage.cpp:
+uint32_t getDeviceUptimeMins();
 
 // system.cpp: Pin setup, QSPI sleep, PORT SENSE wake, & debug telemetry
 void configureHardwarePins();

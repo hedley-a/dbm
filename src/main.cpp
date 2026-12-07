@@ -1,6 +1,7 @@
 // main.cpp
 
 #include <Wire.h>
+#include "storage.h"
 #include "config.h"
 
 // ============================================================================
@@ -80,12 +81,14 @@ bool transitionTo(LoggerState nextState) {
   return true;
 }
 
-
 // ============================================================================
 // HELPER: SENSOR SAMPLING SCHEDULER
 // ============================================================================
-// Decouples sensor sampling cadences from the 30s BLE advertising wake loop
+// Decouples sensor sampling cadences from the BLE advertising & live UI loops
 static bool runSensorCycle(uint32_t nowMs) {
+  static uint32_t lastLogRecordMs = 0;
+  static bool firstLogRecordDone  = false;
+
   bool didFastSample = false;
   bool didSlowSample = false;
 
@@ -104,6 +107,13 @@ static bool runSensorCycle(uint32_t nowMs) {
     lastSlowSampleMs    = nowMs;
     firstSlowSampleDone = true;
     didSlowSample       = true;
+  }
+
+  // Strictly log 1 record per 60s (FAST_SENSOR_INTERVAL_MS) regardless of 5s READ/DUMP UI updates
+  if (!firstLogRecordDone || ((uint32_t)(nowMs - lastLogRecordMs) >= FAST_SENSOR_INTERVAL_MS)) {
+    appendSensorRecord(payload);
+    lastLogRecordMs    = nowMs;
+    firstLogRecordDone = true;
   }
 
   // Only update GATT characteristic buffer if new sensor readings were taken
@@ -138,6 +148,9 @@ void setup() {
   setupBLE();
 
   registerSnapshot(0, millis());         // ID 0: Post-BLE init baseline
+
+  initStorage(); //Setup flash storage for logger data 
+
   sd_power_reset_reason_clr(0xFFFFFFFF); // Clear RESETREAS via SoftDevice API
 
   // 4. Transition to initial operating state
@@ -230,8 +243,9 @@ void loop() {
     case LoggerState::DWNLD: {
       if (!ble.connected) { transitionTo(LoggerState::LOG); break; }
 
-      // TODO: Stream flash log chunks based on sys.downloadMode (0=All, 1=Since Sync)
-      // Set sys.transferDone = true once final chunk is acknowledged
+      if (streamLogsStep()) {
+        sys.transferDone = true;
+      }
 
       manageBleAdvertisingAndSession();
 
@@ -241,7 +255,6 @@ void loop() {
       }
       break;
     }
-
     // ------------------------------------------------------------------------
     // SETUP: Updating logging parameters from phone (sub-state of READ, 100ms)
     // ------------------------------------------------------------------------

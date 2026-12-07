@@ -5,7 +5,8 @@
 #include <Adafruit_LittleFS.h>
 #include "config.h"
 
-static Adafruit_FlashTransport_QSPI flashTransport;
+Adafruit_FlashTransport_QSPI flashTransport;
+//Adafruit_SPIFlash flash(&flashTransport);
 
 constexpr uint8_t MAX_REG_SNAPSHOTS = 24;
 #ifdef DEBUG

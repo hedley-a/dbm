@@ -2,6 +2,9 @@
 #include <InternalFileSystem.h>
 #include <Adafruit_LittleFS.h>
 #include "config.h"
+#include "storage.h"
+
+
 //#include "secrets.h"  // Contains BLE passcode & fleet secret key (not in GitHub)
 
 // ============================================================================
@@ -11,6 +14,7 @@ static BLEService loggerService        = BLEService(0x1234);
 static BLECharacteristic dataChar    = BLECharacteristic(0x5678); // Read + Notify (SensorPayload)
 static BLECharacteristic authChar    = BLECharacteristic(0x5679); // Read (8B Nonce) + Write (8B Hash)
 static BLECharacteristic controlChar = BLECharacteristic(0x567A); // Write + Notify (Opcodes)
+static BLECharacteristic logStreamChar = BLECharacteristic(0x567B); // Notify (128B binary page chunks)
 
 static char deviceName[20] = "Logger-0000";
 static uint8_t currentNonce[AUTH_NONCE_LEN] = {0};
@@ -297,6 +301,11 @@ void setupBLE() {
   controlChar.setWriteCallback(control_write_cb);
   controlChar.begin();
 
+  logStreamChar.setProperties(CHR_PROPS_NOTIFY);
+  logStreamChar.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
+  logStreamChar.setMaxLen(128); // Fits safely inside iOS/Bluefy 185-byte MTU
+  logStreamChar.begin();
+
   // Configure primary advertising packet (flags + 16-bit service UUID + device name)
   Bluefruit.Advertising.clearData();
   Bluefruit.ScanResponse.clearData();
@@ -340,13 +349,14 @@ void updateBlePayloadAndNotify(SensorPayload &p) {
   }
 }
 
-
+/*
 void notifyBleCommandDone() {
   uint8_t doneByte = CTRL_STATUS_CMD_DONE;
   if (ble.connected && controlChar.notifyEnabled(ble.connHandle)) {
     controlChar.notify(&doneByte, sizeof(doneByte));
   }
 }
+*/
 
 void manageBleAdvertisingAndSession() {
   // --------------------------------------------------------------------------
@@ -413,4 +423,53 @@ if (elapsed >= ble.timeoutMs) {
 Bluefruit.disconnect(ble.connHandle);
 ble.skipCycles = BLE_COOLDOWN;
 }
+}
+
+// Sends CTRL_STATUS_CMD_DONE (0x07) + uint32_t currentMinuteIdx (5 bytes) for backward time anchoring
+void notifyBleCommandDone() {
+  uint8_t doneBuf[5];
+  uint32_t upMins = getDeviceUptimeMins();
+  doneBuf[0] = CTRL_STATUS_CMD_DONE;
+  memcpy(&doneBuf[1], &upMins, sizeof(uint32_t));
+
+  if (ble.connected && controlChar.notifyEnabled(ble.connHandle)) {
+    controlChar.notify(doneBuf, sizeof(doneBuf));
+  }
+}
+
+// Streams stored 256-byte FlashPages in two 128-byte BLE notifications per call
+bool streamLogsStep() {
+  static uint32_t streamPageIdx = 0;
+  static bool streamingActive   = false;
+
+  if (!streamingActive) {
+    flushStoragePageNow(); // Commit current partial RAM page so latest readings are included
+    streamPageIdx   = 0;
+    streamingActive = true;
+    ble.timeoutMs  += 60000UL; // Grant extra session headroom during bulk download
+  }
+
+  uint32_t totalPages = getStoredPageCount();
+  if (streamPageIdx >= totalPages || !ble.connected) {
+    streamingActive = false;
+    return true; // Transfer complete (or disconnected)
+  }
+
+  FlashPage page;
+  if (readStoredPage(streamPageIdx, page)) {
+    const uint8_t *raw = reinterpret_cast<const uint8_t*>(&page);
+    if (logStreamChar.notifyEnabled(ble.connHandle)) {
+      // Send 256-byte page as two 128-byte packets (chunk 0 = bytes 0..127, chunk 1 = bytes 128..255)
+      if (!logStreamChar.notify(raw, 128)) return false; // TX buffer full -> retry next 50ms tick
+      delay(8); // Brief pacing for iOS/Bluefy BLE stack
+      if (!logStreamChar.notify(raw + 128, 128)) return false;
+    }
+  }
+
+  streamPageIdx++;
+  if (streamPageIdx >= totalPages) {
+    streamingActive = false;
+    return true;
+  }
+  return false;
 }
