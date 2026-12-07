@@ -162,6 +162,7 @@
     el("valLinkStat").textContent = "Quality: -- | Errors: None";
     lastSeq = null;
     droppedPackets = 0;
+  }
 
   function setConnectedUI(connected, name = "") {
     const badge = el("connBadge");
@@ -254,7 +255,6 @@
     el("valLinkStat").textContent = `Errors: ${errs.length ? errs.join(", ") : "None"}`;
 
   }
-
 
   async function syncTime() {
     const epochSec = Math.floor(Date.now() / 1000);
