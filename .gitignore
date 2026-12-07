@@ -13,3 +13,4 @@ Thumbs.db
 *.pdf
 
 include/secrets.h
+src/secrets.h

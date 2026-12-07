@@ -1,6 +1,7 @@
 #include <InternalFileSystem.h>
 #include <Adafruit_LittleFS.h>
 #include "config.h"
+//#include "secrets.h"  // Contains BLE passcode & fleet secret key (not in GitHub)
 
 // ============================================================================
 // BLE GATT SERVICE & CHARACTERISTICS

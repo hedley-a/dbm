@@ -2,6 +2,9 @@
 
 #include <Arduino.h>
 #include <bluefruit.h>
+#include <cstdint> // Ensures uint8_t is recognized
+#include "secrets.h"  // Contains BLE passcode & fleet secret key (not in GitHub)
+
 
 // ============================================================================
 // BUILD MODES
@@ -30,7 +33,7 @@ constexpr uint8_t  BLE_COOLDOWN          = 1;      // Number of 30s loops to ski
 constexpr uint8_t  MAX_ALLOWED_CLIENTS   = 2;      // Max bonded phones allowed in field mode
 
 // Fleet Challenge-Response Authentication Constants (0x5679)
-constexpr char    FLEET_SECRET[]   = "MyFleetSecretKey2026"; // Shared across all n-Loggers
+//constexpr char    FLEET_SECRET[]   = "MyFleetSecretKey2026"; // Shared across all n-Loggers
 constexpr uint8_t FLEET_SECRET_LEN = sizeof(FLEET_SECRET) - 1;
 constexpr uint8_t AUTH_NONCE_LEN   = 8; // 8-byte hardware RNG challenge
 constexpr uint8_t AUTH_RESP_LEN    = 8; // Truncated 8-byte SHA-256 response
