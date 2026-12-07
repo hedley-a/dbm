@@ -1,5 +1,6 @@
-#pragma once
+// config.h
 
+#pragma once
 #include <Arduino.h>
 #include <bluefruit.h>
 #include <cstdint> // Ensures uint8_t is recognized
