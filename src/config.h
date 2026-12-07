@@ -10,8 +10,15 @@
 // ============================================================================
 // BUILD MODES
 // ============================================================================
-// #define DEBUG             // Enables register snapshots, blue adv LED, & fast intervals
-// #define SNAPSHOT_TO_FLASH // Persists register ring-buffer to LittleFS (disable for field)
+// #define DEBUG     // Enables register snapshots, blue adv LED, & fast intervals
+
+// ============================================================================
+// FIRMWARE VERSION (Single source of truth)
+// ============================================================================
+constexpr uint8_t FW_VER_MAJOR = 0;
+constexpr uint8_t FW_VER_MINOR = 1;
+constexpr uint8_t FW_VER_PATCH = 0;
+
 
 // ============================================================================
 // 1. TIMING & PROTOCOL CONSTANTS
@@ -88,18 +95,24 @@ enum LedColor : uint8_t {
   WHITE_LED   = RED_LED | GREEN_LED | BLUE_LED
 };
 
-// 28-byte naturally aligned BLE payload
+// 36-byte naturally aligned BLE payload
 struct SensorPayload {
-  float ambTemp;        // Bytes 0..3:   D0 Ambient NTC (°C)
-  float dbpTemp;        // Bytes 4..7:   D1 DBP NTC (°C)
-  float rDev;           // Bytes 8..11:  First derivative dT/dt (°C/min)
-  float batteryVoltage; // Bytes 12..15: Raw VBAT (V)
-  float sht41Temp;      // Bytes 16..19: Enclosure SHT41 Temp (°C)
-  float sht41Humid;     // Bytes 20..23: Enclosure SHT41 Humidity (%RH)
-  uint8_t batteryLevel; // Byte 24:      Bits 0..2 = 3-bit battery state (0..6)
-  int8_t  rssi;         // Byte 25:      Live BLE RSSI in dBm (e.g., -65, 0 if N/A)
-  uint8_t errorFlags;   // Byte 26:      Bit 0=AmbErr, Bit 1=DbpErr, Bit 2=ShtErr, Bit 3=TxDrop
-  uint8_t packetSeq;    // Byte 27:      Rolling 0..255 packet counter for drop detection
+  float    ambTemp;        // Bytes 0..3:   D0 Ambient NTC (°C)
+  float    dbpTemp;        // Bytes 4..7:   D1 DBP NTC (°C)
+  float    rDev;           // Bytes 8..11:  First derivative dT/dt (°C/min)
+  float    batteryVoltage; // Bytes 12..15: Raw VBAT (V)
+  float    sht41Temp;      // Bytes 16..19: Enclosure SHT41 Temp (°C)
+  float    sht41Humid;     // Bytes 20..23: Enclosure SHT41 Humidity (%RH)
+  uint32_t uptimeSec;      // Bytes 24..27: Seconds since boot (millis() / 1000)
+  uint16_t txDropCount;    // Bytes 28..29: Cumulative failed BLE notify() count
+  uint8_t  batteryLevel;   // Byte 30:      Bits 0..2 = 3-bit battery state (0..6)
+  int8_t   rssi;           // Byte 31:      Live RX RSSI in dBm (0 if disconnected)
+  uint8_t  errorFlags;     // Byte 32:      Bit 0=AmbErr, Bit 1=DbpErr, Bit 2=ShtErr, Bit 3=TxDrop
+  uint8_t  packetSeq;      // Byte 33:      Rolling 0..255 packet counter
+  uint8_t  verMajor;       // Byte 34:      Firmware Major version
+  uint8_t  verMinor;       // Byte 35:      Firmware Minor version
+  uint8_t  verPatch;       // Byte 36:      Firmware Patch version
+  uint8_t  reserved[3];    // Bytes 37..39: Explicit 4-byte alignment padding
 };
 
 // Rolling 24-hour min/max trackers (reset at UTC/local midnight)

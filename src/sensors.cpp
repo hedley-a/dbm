@@ -290,7 +290,7 @@ static constexpr uint8_t BATT_LEVEL_MASK      = 0x07; // Bits 0..2: 3-bit level 
 
 // 7 discrete states: Level 6 (100%) down to Level 0 (0%)
 static constexpr uint8_t BATT_NUM_LEVELS                = 7;
-static constexpr int BATT_THRESH_MV[BATT_NUM_LEVELS]    = {2550, 2650, 2800, 2930, 3050, 3109, 3110};
+static constexpr int BATT_THRESH_MV[BATT_NUM_LEVELS]    = {2550, 2650, 2800, 2930, 3050, 3100, 3200};
 static constexpr uint8_t BATT_PCT_MAP[BATT_NUM_LEVELS]  = {   0,   10,   25,   50,   80,   95,  100};
 
 static uint8_t readRetentionReg() {
@@ -306,7 +306,7 @@ static void writeRetentionReg(uint8_t val) {
 
 // Maps 3-bit battery state (0..6) to display percentage (0..100%)
 uint8_t batteryLevelToPercent(uint8_t level) {
-  static constexpr uint8_t BATT_PCT_MAP[7] = {0, 10, 25, 50, 80, 95, 100};
+ // static constexpr uint8_t BATT_PCT_MAP[7] = {0, 10, 25, 50, 80, 95, 100};
   return (level < 7) ? BATT_PCT_MAP[level] : 0;
 }
 

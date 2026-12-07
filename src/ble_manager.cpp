@@ -288,7 +288,7 @@ void setupBLE() {
   dataChar.begin();
 
   if (sys.dumpEnabled) { Serial.println("BLE 5: authChar & controlChar..."); Serial.flush(); }
-  authChar.setProperties(CHR_PROPS_WRITE);
+  authChar.setProperties(CHR_PROPS_WRITE | CHR_PROPS_READ);
   authChar.setPermission(SECMODE_OPEN, SECMODE_OPEN);
   authChar.setFixedLen(AUTH_NONCE_LEN); // 8 bytes for both Read (nonce) and Write (response
   authChar.setWriteCallback(auth_write_cb);
@@ -296,7 +296,7 @@ void setupBLE() {
 
   controlChar.setProperties(CHR_PROPS_WRITE | CHR_PROPS_NOTIFY);
   controlChar.setPermission(SECMODE_OPEN, SECMODE_OPEN);
-  controlChar.setMaxLen(20);
+  controlChar.setMaxLen(64);
   controlChar.setWriteCallback(control_write_cb);
   controlChar.begin();
 
@@ -313,8 +313,7 @@ void setupBLE() {
   ble.initialized = true;
 }
 
-// 2. Replace updateBlePayloadAndNotify() in ble_manage.cpp:
-void updateBlePayloadAndNotify(SensorPayload &p) { // Note: non-const ref to update rssi/seq
+void updateBlePayloadAndNotify(SensorPayload &p) {
   if (ble.connected) {
     int8_t liveRssi = 0;
     uint8_t chIndex = 0;
@@ -325,13 +324,19 @@ void updateBlePayloadAndNotify(SensorPayload &p) { // Note: non-const ref to upd
     p.rssi = 0;
   }
 
+  p.uptimeSec = millis() / 1000UL;
+  p.verMajor  = FW_VER_MAJOR;
+  p.verMinor  = FW_VER_MINOR;
+  p.verPatch  = FW_VER_PATCH;
   p.packetSeq++;
+
   dataChar.write(&p, sizeof(p));
 
   if (ble.connected && (ble.authenticated || sys.dumpEnabled)) {
     if (dataChar.notifyEnabled(ble.connHandle)) {
       if (!dataChar.notify(&p, sizeof(p))) {
         p.errorFlags |= (1 << 3); // Bit 3 = BLE TX buffer/notify failure
+        if (p.txDropCount < 0xFFFF) p.txDropCount++;
       }
     }
   }

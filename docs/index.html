@@ -1,3 +1,10 @@
+<!--
+This is the web-based dashboard for the DBL BLE Logger. 
+It connects to the logger via Web Bluetooth, displays live sensor data, 
+and allows configuration and data export. Now with 40 byte  payload size 
+~Aligned to version 0.0.6 of the firmware.
+-->
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -32,8 +39,7 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
     .card { background: var(--card); padding: 1.15rem; border-radius: 0.75rem; border: 1px solid #334155; }
     .card .label { font-size: 0.85rem; color: var(--muted); margin-bottom: 0.4rem; }
-    .card .value { font-size: 1.65rem; font-weight: 700; font-variant-numeric: tabulargit push --force -u origin main
--nums; }
+    .card .value { font-size: 1.65rem; font-weight: 700; font-variant-numeric: tabular-nums; }
     .card .sub { font-size: 0.85rem; color: var(--accent); margin-top: 0.25rem; }
     dialog { background: var(--card); color: var(--text); border: 1px solid #475569; border-radius: 0.75rem; padding: 1.5rem; max-width: 400px; width: 90%; }
     dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
@@ -110,11 +116,11 @@
     <button id="btnSendCfg">Send Config</button>
   </div>
 </dialog>
-
 <script>
-  const APP_VERSION  = "DBL-ver.0.0.6";
-  document.title = APP_VERSION;
-  document.querySelector("h1").textContent = APP_VERSION;
+  const DASHBOARD_VER = "0.0.6";
+  document.title = `DBL-ver.${DASHBOARD_VER}`;
+  document.querySelector("h1").textContent = `DBL-ver.${DASHBOARD_VER}`;
+
   const SERVICE_UUID = 0x1234;
   const DATA_UUID    = 0x5678;
   const AUTH_UUID    = 0x5679;
@@ -127,11 +133,12 @@
   const CTRL_CMD_START_SETUP  = 0x06;
   const CTRL_STATUS_CMD_DONE  = 0x07;
 
-  //const CONFIG_PASSCODE = "123456"; // in secrets 
   const BATT_PCT_MAP = new Uint8Array([0, 10, 25, 50, 80, 95, 100]);
 
   let bleDevice = null, dataChar = null, authChar = null, ctrlChar = null;
   let csvRows = [];
+  let lastSeq = null;
+  let rxMissedPackets = 0;
 
   const el = (id) => document.getElementById(id);
 
@@ -149,20 +156,229 @@
     el("btnToggleSecret").textContent = isHidden ? "🙈" : "👁";
   });
 
+  function formatUptime(sec) {
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    return d > 0 ? `${d}d ${h}h ${m}m` : (h > 0 ? `${h}h ${m}m` : `${m}m ${sec % 60}s`);
+  }
+
+  function decodeErrors(flags, txDropCount) {
+    const errs = [];
+    if (flags & 0x01) errs.push("Amb");
+    if (flags & 0x02) errs.push("DBP");
+    if (flags & 0x04) errs.push("SHT41");
+    if ((flags & 0x08) || txDropCount > 0) errs.push(`BLE(${txDropCount})`);
+    return errs.length ? errs.join(", ") : "None";
+  }
+
   function resetDisplayToZero() {
-    el("valAmb").textContent     = "00.00 °C";
-    el("valDbp").textContent     = "00.00 °C";
-    el("valRdev").textContent    = "00.00 °C/min";
-    el("valVbat").textContent    = "00.00 V";
-    el("valBattPct").textContent = "Level: 0%";
-    el("valShtTemp").textContent = "00.00 °C";
-    el("valShtHum").textContent  = "00.00 %RH";
-    el("utcStatus").textContent  = "UTC Sync: Waiting...";
+    document.querySelector("h1").textContent = `DBL-ver.${DASHBOARD_VER}`;
+    el("valAmb").textContent      = "00.00 °C";
+    el("valDbp").textContent      = "00.00 °C";
+    el("valRdev").textContent     = "00.00 °C/min";
+    el("valVbat").textContent     = "00.00 V";
+    el("valBattPct").textContent  = "Level: 0%";
+    el("valShtTemp").textContent  = "00.00 °C";
+    el("valShtHum").textContent   = "00.00 %RH";
+    el("utcStatus").textContent   = "UTC Sync: Waiting...";
     el("valRssi").textContent     = "00 dBm";
     el("valLinkStat").textContent = "Quality: -- | Errors: None";
     lastSeq = null;
-    droppedPackets = 0;
+    rxMissedPackets = 0;
   }
+
+  function setConnectedUI(connected, name = "") {
+    const badge = el("connBadge");
+    badge.textContent = connected ? `Connected (${name})` : "Disconnected";
+    badge.classList.toggle("connected", connected);
+
+    el("btnConnect").disabled    = connected;
+    el("btnExtend").disabled     = !connected;
+    el("btnDownload").disabled   = !connected;
+    el("btnConfig").disabled     = !connected;
+    el("btnDisconnect").disabled = !connected;
+
+    if (!connected) resetDisplayToZero();
+  }
+
+  // SHA-256(8B Nonce || FleetSecret) -> first 8 bytes
+  async function authenticateLogger(authCharacteristic) {
+    // Note: While testing with auto-auth on firmware, skip reading nonce if authChar is write-only
+    if (!authCharacteristic.properties.read) {
+      await authCharacteristic.writeValue(new Uint8Array(8));
+      return;
+    }
+    const nonceView = await authCharacteristic.readValue();
+    const nonce = new Uint8Array(nonceView.buffer, nonceView.byteOffset, nonceView.byteLength);
+    const secretBytes = new TextEncoder().encode(secretInput.value);
+
+    const combined = new Uint8Array(nonce.length + secretBytes.length);
+    combined.set(nonce, 0);
+    combined.set(secretBytes, nonce.length);
+
+    const hashBuf = await crypto.subtle.digest("SHA-256", combined);
+    const resp8B  = new Uint8Array(hashBuf).slice(0, 8);
+    await authCharacteristic.writeValue(resp8B);
+  }
+
+  // Parses the 40-byte SensorPayload struct
+  function handleDataNotification(event) {
+    const dv = event.target.value;
+    if (dv.byteLength < 40) {
+      console.warn(`Expected 40-byte payload, got ${dv.byteLength} bytes`);
+      return;
+    }
+
+    const p = {
+      ambTemp:        dv.getFloat32(0, true),
+      dbpTemp:        dv.getFloat32(4, true),
+      rDev:           dv.getFloat32(8, true),
+      batteryVoltage: dv.getFloat32(12, true),
+      sht41Temp:      dv.getFloat32(16, true),
+      sht41Humid:     dv.getFloat32(20, true),
+      uptimeSec:      dv.getUint32(24, true),
+      txDropCount:    dv.getUint16(28, true),
+      batteryLevel:   dv.getUint8(30) & 0x07,
+      rssi:           dv.getInt8(31),
+      errorFlags:     dv.getUint8(32),
+      packetSeq:      dv.getUint8(33),
+      fwVersion:      `${dv.getUint8(34)}.${dv.getUint8(35)}.${dv.getUint8(36)}`
+    };
+
+    // Track rolling packet sequence drops
+    if (lastSeq !== null) {
+      const expected = (lastSeq + 1) & 0xFF;
+      if (p.packetSeq !== expected) {
+        rxMissedPackets += (p.packetSeq - expected + 256) & 0xFF;
+      }
+    }
+    lastSeq = p.packetSeq;
+
+    // Update live firmware version in header
+    document.querySelector("h1").textContent = `DBL-ver.${p.fwVersion}`;
+
+    // Sensor readings
+    el("valAmb").textContent  = (p.errorFlags & 0x01 || p.ambTemp <= -90) ? "FAULT" : `${p.ambTemp.toFixed(2)} °C`;
+    el("valDbp").textContent  = (p.errorFlags & 0x02 || p.dbpTemp <= -90) ? "FAULT" : `${p.dbpTemp.toFixed(2)} °C`;
+    el("valRdev").textContent = Number.isNaN(p.rDev) ? "WAIT (3 pts)" : `${p.rDev.toFixed(3)} °C/min`;
+
+    // Battery
+    const pct = BATT_PCT_MAP[p.batteryLevel] ?? 0;
+    el("valVbat").textContent    = `${p.batteryVoltage.toFixed(2)} V`;
+    el("valBattPct").textContent = `Level: ${pct}% (State ${p.batteryLevel}/6)`;
+
+    // Enclosure SHT41
+    el("valShtTemp").textContent = (p.errorFlags & 0x04 || Number.isNaN(p.sht41Temp)) ? "FAULT" : `${p.sht41Temp.toFixed(1)} °C`;
+    el("valShtHum").textContent  = (p.errorFlags & 0x04 || Number.isNaN(p.sht41Humid)) ? "FAULT" : `${p.sht41Humid.toFixed(1)} %RH`;
+
+    // BLE Link & Diagnostics
+    el("valRssi").textContent = `${p.rssi} dBm`;
+    const quality = p.rssi >= -65 ? "Good" : (p.rssi >= -80 ? "Fair" : "Weak");
+    const errText = decodeErrors(p.errorFlags, p.txDropCount);
+    el("valLinkStat").textContent = `Quality: ${quality} | Up: ${formatUptime(p.uptimeSec)} | Errors: ${errText}`;
+
+    // Append to CSV export buffer
+    csvRows.push([
+      new Date().toISOString(),
+      p.ambTemp.toFixed(2), p.dbpTemp.toFixed(2),
+      Number.isNaN(p.rDev) ? "" : p.rDev.toFixed(4),
+      p.batteryVoltage.toFixed(3), pct,
+      Number.isNaN(p.sht41Temp) ? "" : p.sht41Temp.toFixed(1),
+      Number.isNaN(p.sht41Humid) ? "" : p.sht41Humid.toFixed(1),
+      p.rssi, p.uptimeSec, p.errorFlags
+    ].join(","));
+    el("btnExport").textContent = `Export CSV (${csvRows.length})`;
+    el("btnExport").disabled = false;
+  }
+
+  function handleControlNotification(event) {
+    const opcode = event.target.value.getUint8(0);
+    if (opcode === CTRL_STATUS_WARN_1MIN) {
+      alert("Warning: Logger BLE session will auto-disconnect in 1 minute. Click '+5 Min Session' to stay connected.");
+    } else if (opcode === CTRL_STATUS_CMD_DONE) {
+      console.log("Logger acknowledged command complete.");
+    }
+  }
+
+  async function syncTime() {
+    const epochSec = Math.floor(Date.now() / 1000);
+    const buf = new ArrayBuffer(5);
+    const dv  = new DataView(buf);
+    dv.setUint8(0, CTRL_CMD_SYNC_TIME);
+    dv.setUint32(1, epochSec, true);
+    await ctrlChar.writeValue(buf);
+    el("utcStatus").textContent = `UTC Sync: ${new Date(epochSec * 1000).toISOString().slice(11, 19)}Z`;
+  }
+
+  el("btnConnect").addEventListener("click", async () => {
+    try {
+      bleDevice = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [SERVICE_UUID] }]
+      });
+      bleDevice.addEventListener("gattserverdisconnected", () => setConnectedUI(false));
+
+      const server  = await bleDevice.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE_UUID);
+
+      dataChar = await service.getCharacteristic(DATA_UUID);
+      authChar = await service.getCharacteristic(AUTH_UUID);
+      ctrlChar = await service.getCharacteristic(CTRL_UUID);
+
+      await authenticateLogger(authChar);
+
+      await dataChar.startNotifications();
+      dataChar.addEventListener("characteristicvaluechanged", handleDataNotification);
+
+      await ctrlChar.startNotifications();
+      ctrlChar.addEventListener("characteristicvaluechanged", handleControlNotification);
+
+      setConnectedUI(true, bleDevice.name || "Logger");
+      await syncTime();
+
+      // Trigger an initial read so UI populates immediately without waiting 5s
+      const initialVal = await dataChar.readValue();
+      handleDataNotification({ target: { value: initialVal } });
+    } catch (err) {
+      console.error("BLE Connect Error:", err);
+      alert(`Connection failed: ${err.message}`);
+    }
+  });
+
+  el("btnExtend").addEventListener("click", async () => {
+    await ctrlChar.writeValue(new Uint8Array([CTRL_CMD_EXTEND_5MIN]));
+  });
+
+  el("btnDownload").addEventListener("click", async () => {
+    await ctrlChar.writeValue(new Uint8Array([CTRL_CMD_START_DWNLD, 0x00]));
+  });
+
+  el("btnConfig").addEventListener("click", () => el("configDialog").showModal());
+  el("btnCancelCfg").addEventListener("click", () => el("configDialog").close());
+
+  el("btnSendCfg").addEventListener("click", async () => {
+    const nameBytes = new TextEncoder().encode(el("cfgDeviceName").value.trim().slice(0, 15));
+    const payload   = new Uint8Array(1 + nameBytes.length);
+    payload[0] = CTRL_CMD_START_SETUP;
+    payload.set(nameBytes, 1);
+    await ctrlChar.writeValue(payload);
+    el("configDialog").close();
+  });
+
+  el("btnExport").addEventListener("click", () => {
+    const header = "Timestamp_ISO,Amb_C,DBP_C,Rate_C_min,VBAT_V,Batt_Pct,Enc_Temp_C,Enc_RH,RSSI_dBm,Uptime_s,ErrorFlags\n";
+    const blob   = new Blob([header + csvRows.join("\n")], { type: "text/csv" });
+    const url    = URL.createObjectURL(blob);
+    const a      = document.createElement("a");
+    a.href = url;
+    a.download = `DBL_Log_${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+  el("btnDisconnect").addEventListener("click", () => {
+if (bleDevice && bleDevice.gatt.connected) bleDevice.gatt.disconnect();
+});
+
 
   function setConnectedUI(connected, name = "") {
     const badge = el("connBadge");
@@ -255,6 +471,27 @@
     el("valLinkStat").textContent = `Errors: ${errs.length ? errs.join(", ") : "None"}`;
 
   }
+
+  function parseSensorPayload(dataView) {
+  if (dataView.byteLength < 40) return null;
+
+  return {
+    ambTemp:        dataView.getFloat32(0, true),
+    dbpTemp:        dataView.getFloat32(4, true),
+    rDev:           dataView.getFloat32(8, true),
+    batteryVoltage: dataView.getFloat32(12, true),
+    sht41Temp:      dataView.getFloat32(16, true),
+    sht41Humid:     dataView.getFloat32(20, true),
+    uptimeSec:      dataView.getUint32(24, true),
+    txDropCount:    dataView.getUint16(28, true),
+    batteryLevel:   dataView.getUint8(30),
+    rssi:           dataView.getInt8(31),
+    errorFlags:     dataView.getUint8(32),
+    packetSeq:      dataView.getUint8(33),
+    version:        `${dataView.getUint8(34)}.${dataView.getUint8(35)}.${dataView.getUint8(36)}`
+  };
+}
+
 
   async function syncTime() {
     const epochSec = Math.floor(Date.now() / 1000);
@@ -378,4 +615,17 @@
 </script>
 </body>
 </html>
-			  
+
+<!--
+### Key Fixes Included Above
+* Automatic Firmware Version Display:** Updates `<h1>` from `DBL-ver.0.0.6` to the actual 
+- verMajor.verMinor.verPatch`  reported by the connected logger.
+* Immediate Read on Connect:** Calls `dataChar.readValue()` right after subscribing 
+- so you don't sit looking at `00.00` for up to 5 seconds waiting for the first notification.
+* Graceful `NaN` / Fault Handling:** Displays `WAIT (3 pts)` while `dT/dt` is collecting its first 3 samples
+- , and `FAULT` if a thermistor or the SHT41 disconnects.
+* Works with Both Dev & Prod Auth:** `authenticateLogger()` checks `authCharacteristic.properties.read` 
+- so it works right now while `authChar` is write-only in your firmware, and automatically switches 
+- to full SHA-256 nonce challenge-response once you enable `CHR_PROPS_READ | CHR_PROPS_WRITE`.
+
+-->
