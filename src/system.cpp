@@ -6,7 +6,7 @@
 #include "config.h"
 
 Adafruit_FlashTransport_QSPI flashTransport;
-//Adafruit_SPIFlash flash(&flashTransport);
+Adafruit_SPIFlash flash(&flashTransport);
 
 constexpr uint8_t MAX_REG_SNAPSHOTS = 24;
 #ifdef DEBUG
@@ -220,7 +220,7 @@ static void exitDumpMode() {
 bool isDebugSwitchClosed() {
   for (int i = 0; i < 5; i++) {
     if (digitalRead(DUMP_PIN) != LOW) return false;
-    if (i < 4) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
+    if (i < 4) delay(10);
   }
   return true;
 }
@@ -248,16 +248,17 @@ void handleDumpPinState() {
 // ============================================================================
 // Sends 0xB9 Deep Power-Down command to onboard P25Q16H QSPI flash (~1uA standby)
 void shutdownOnboardFlash() {
-  flashTransport.begin();
-  flashTransport.runCommand(0xB9);
+  flash.begin();                  // Properly configures P25Q16H pins & QSPI peripheral
+  //flashTransport.begin();
+  flashTransport.runCommand(0xB9); // Put P25Q16H into Deep Power-Down (~1uA)
   flashTransport.end();
 }
 
 void configureHardwarePins() {
   pinMode(DUMP_PIN, INPUT_PULLUP);
 
-  pinMode(PIN_QSPI_CS, OUTPUT);
-  digitalWrite(PIN_QSPI_CS, HIGH);
+  //pinMode(PIN_QSPI_CS, OUTPUT);
+  //digitalWrite(PIN_QSPI_CS, HIGH);
 
   pinMode(VBAT_ENABLE, OUTPUT);
   digitalWrite(VBAT_ENABLE, HIGH); // Disable VBAT divider bridge when idle

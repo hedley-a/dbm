@@ -210,7 +210,7 @@ uint32_t getDeviceUptimeMins();
 
 // system.cpp: Pin setup, QSPI sleep, PORT SENSE wake, & debug telemetry
 void configureHardwarePins();
-void shutdownOnboardFlash();
+//void shutdownOnboardFlash();
 void clearFpuAndPowerDomains();
 void armZeroPowerSenseWake();
 bool isDebugSwitchClosed();

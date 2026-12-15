@@ -128,32 +128,31 @@ static bool runSensorCycle(uint32_t nowMs) {
 // ============================================================================
 // SETUP (BOOT STATE)
 // ============================================================================
+// main.cpp -> setup()
 void setup() {
   sys.state      = LoggerState::BOOT;
   loopTaskHandle = xTaskGetCurrentTaskHandle();
 
-  // 1. Put unused pins, ADC rails, and onboard QSPI flash into lowest-power state
+  // 1. Put unused pins & ADC rails into lowest-power state
   configureHardwarePins();
-  shutdownOnboardFlash();
 
-  // 2. Check D3 reed switch immediately; keep UART powered down if in field mode
+  // 2. Initialize QSPI flash, recover ring-buffer pointers, and put flash into 1uA sleep
+  initStorage();
+
+  // 3. Check D3 reed switch immediately; keep UART powered down if in field mode
   if (isDebugSwitchClosed()) {
     enterDumpMode(true); // Enables UART0, starts Serial, & sets sys.dumpEnabled = true
-  } else {
-    //NRF_UART0->ENABLE = 0; 
   }
 
-  // 3. Initialize I2C bus and SoftDevice BLE peripheral stack
+  // 4. Initialize I2C bus and SoftDevice BLE peripheral stack
   Wire.begin();
   setupBLE();
 
-  registerSnapshot(0, millis());         // ID 0: Post-BLE init baseline
-
-  initStorage(); //Setup flash storage for logger data 
+  registerSnapshot(0, millis()); // ID 0: Post-BLE init baseline
 
   sd_power_reset_reason_clr(0xFFFFFFFF); // Clear RESETREAS via SoftDevice API
 
-  // 4. Transition to initial operating state
+  // 5. Transition to initial operating state
   if (sys.dumpEnabled) {
     Serial.println("SETUP DONE -> entering DUMP state");
     Serial.flush();

@@ -17,6 +17,8 @@ struct RetainedBuffer {
   LogRecord records[RECORDS_PER_PAGE];
 };
 
+static bool qspiInitialized = false;
+
 
 // Survives soft resets (watchdog/assert/fault) without zero-initialization
 __attribute__((section(".noinit"))) static RetainedBuffer retBuf;
@@ -31,17 +33,55 @@ static uint16_t computeCrc16(const uint8_t *data, size_t len) {
   }
   return crc;
 }
-
+/*
 static void wakeQspi() {
-  flashTransport.begin();
+  if (!qspiInitialized) {
+    flash.begin();
+    qspiInitialized = true;
+  } else {
+    NRF_QSPI->ENABLE = QSPI_ENABLE_ENABLE_Enabled << QSPI_ENABLE_ENABLE_Pos;
+  }
   flashTransport.runCommand(0xAB); // Release P25Q16H from Deep Power-Down
-  delayMicroseconds(30);
+  delayMicroseconds(50);           // tRES1 >= 30us
 }
 
 static void sleepQspi() {
-  flashTransport.runCommand(0xB9); // Deep Power-Down (~1uA)
-  flashTransport.end();
+  if (qspiInitialized) {
+    flashTransport.runCommand(0xB9); // Deep Power-Down (~1uA)
+    NRF_QSPI->TASKS_DEACTIVATE = 1;
+    NRF_QSPI->ENABLE = 0;            // Shut down internal QSPI & release HFCLK
+  }
 }
+*/
+static void wakeQspi() {
+  if (!qspiInitialized) {
+    flash.begin();
+    qspiInitialized = true;
+  } else {
+    NRF_QSPI->ENABLE = QSPI_ENABLE_ENABLE_Enabled << QSPI_ENABLE_ENABLE_Pos;
+    NRF_QSPI->TASKS_ACTIVATE = 1;
+    while (NRF_QSPI->EVENTS_READY == 0);
+    NRF_QSPI->EVENTS_READY = 0;
+  }
+  flashTransport.runCommand(0xAB);
+  delayMicroseconds(50);
+}
+
+static void sleepQspi() {
+  if (qspiInitialized) {
+    flashTransport.runCommand(0xB9); // P25Q16H Deep Power-Down
+    NRF_QSPI->TASKS_DEACTIVATE = 1;
+    NRF_QSPI->ENABLE = 0;
+
+    // Prevent floating CS / WP / HOLD pins from leaking current into P25Q16H
+    pinMode(PIN_QSPI_CS, OUTPUT);
+    digitalWrite(PIN_QSPI_CS, HIGH);
+    pinMode(PIN_QSPI_IO2, INPUT_PULLUP); // /WP
+    pinMode(PIN_QSPI_IO3, INPUT_PULLUP); // /HOLD
+  }
+}
+
+
 
 static void waitQspiReady() {
   uint8_t status = 0x01;
@@ -59,13 +99,14 @@ static void resetStagingPage() {
 }
 
 // Scans QSPI flash on cold boot to find the next free 256-byte page & last session_id
+/*
 static void recoverFlashRingPointers(uint32_t &outNextAddr, uint32_t &outTotalPages, uint8_t &outLastSession) {
   wakeQspi();
   outNextAddr    = 0;
   outTotalPages  = 0;
   outLastSession = 0;
 
-  FlashPage hdr;
+  static FlashPage hdr;
   for (uint32_t page = 0; page < MAX_FLASH_PAGES; page++) {
     uint32_t addr = page * QSPI_PAGE_SIZE;
     flashTransport.readMemory(addr, (uint8_t*)&hdr, sizeof(FlashPage));
@@ -83,6 +124,32 @@ static void recoverFlashRingPointers(uint32_t &outNextAddr, uint32_t &outTotalPa
   }
   sleepQspi();
 }
+*/
+static void recoverFlashRingPointers(uint32_t &outNextAddr, uint32_t &outTotalPages, uint8_t &outLastSession) {
+  wakeQspi();
+  outNextAddr    = 0;
+  outTotalPages  = 0;
+  outLastSession = 0;
+
+  static FlashPage hdr;
+  for (uint32_t page = 0; page < MAX_FLASH_PAGES; page++) {
+    uint32_t addr = page * QSPI_PAGE_SIZE;
+    flashTransport.readMemory(addr, (uint8_t*)&hdr, sizeof(FlashPage));
+    uint32_t firstWord;
+    memcpy(&firstWord, &hdr.records[0], sizeof(uint32_t));
+    if (firstWord == 0xFFFFFFFF) {
+      outNextAddr = addr;
+      break;
+    }
+    if (computeCrc16((uint8_t*)&hdr, offsetof(FlashPage, crc16)) == hdr.crc16) {
+      outTotalPages++;
+      outLastSession = hdr.session_id;
+      outNextAddr = (addr + QSPI_PAGE_SIZE) % QSPI_TOTAL_BYTES;
+    }
+    if ((page & 0xFF) == 0) yield(); // Feed RTOS/watchdog every 256 pages
+  }
+  sleepQspi();
+}
 
 void initStorage() {
   uint32_t rstReas = 0;
@@ -92,7 +159,9 @@ void initStorage() {
                      ((rstReas & (POWER_RESETREAS_RESETPIN_Msk | POWER_RESETREAS_OFF_Msk)) == 0) &&
                      (rstReas != 0);
 
+// storage.cpp -> inside initStorage()
   if (isSoftReset && retBuf.recordCount <= RECORDS_PER_PAGE) {
+    wakeQspi(); //ensureQspiHardwareReady();
     retBuf.lastResetReas = (uint8_t)(rstReas & 0x0F);
     if (retBuf.recordCount < RECORDS_PER_PAGE) {
       LogRecord gap = {0};
@@ -104,9 +173,12 @@ void initStorage() {
       retBuf.currentMinuteIdx++;
     }
     if (retBuf.recordCount >= RECORDS_PER_PAGE) {
-      flushStoragePageNow();
+      flushStoragePageNow(); // Already calls sleepQspi() at the end
+    } else {
+      sleepQspi();           // Ensure flash is put back to sleep!
     }
   } else {
+    // Cold boot path: recoverFlashRingPointers() calls wakeQspi() -> sleepQspi()
     uint32_t nextAddr = 0, totalPages = 0;
     uint8_t lastSess = 0;
     recoverFlashRingPointers(nextAddr, totalPages, lastSess);
@@ -126,7 +198,7 @@ void initStorage() {
 void flushStoragePageNow() {
   if (retBuf.recordCount == 0) return;
 
-  FlashPage page;
+  static FlashPage page;
   memset(&page, 0xFF, sizeof(FlashPage));
 
   uint32_t nowEpoch = getCurrentEpochSec();
