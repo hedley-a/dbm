@@ -138,6 +138,8 @@ Aligned to version 0.2.1 of the firmware.
   let bleDevice = null, dataChar = null, authChar = null, ctrlChar = null;
   let lastSeq = null;
   let rxMissedPackets = 0;
+  let autoScanAbort = null;
+  let isConnecting = false;
 
   const el = (id) => document.getElementById(id);
 

@@ -497,7 +497,7 @@ static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, bl
 
   BLEConnection* conn = Bluefruit.Connection(conn_hdl);
   // In Field Mode (D3 == HIGH), if the OS encrypted the link using a stored bond key, auto-authenticate!
-  if (!sys.dumpEnabled && conn != nullptr && conn->secured() && !ble.authenticated) {
+  if (!sys.dumpEnabled && conn != nullptr && conn->secured()) {
     ble.authenticated = true;
   }
 
@@ -559,7 +559,7 @@ void setupBLE() {
     Serial.flush();
   }
   authChar.setProperties(CHR_PROPS_WRITE | CHR_PROPS_READ);
-  authChar.setPermission(SECMODE_ENC_WITH_MITM, SECMODE_ENC_WITH_MITM);
+  authChar.setPermission(SECMODE_OPEN, SECMODE_OPEN);
   authChar.setFixedLen(AUTH_NONCE_LEN);
   authChar.setWriteCallback(auth_write_cb);
   authChar.begin();
