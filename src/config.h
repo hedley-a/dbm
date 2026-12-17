@@ -16,9 +16,8 @@
 // FIRMWARE VERSION (Single source of truth)
 // ============================================================================
 constexpr uint8_t FW_VER_MAJOR = 0;
-constexpr uint8_t FW_VER_MINOR = 1;
+constexpr uint8_t FW_VER_MINOR = 2;
 constexpr uint8_t FW_VER_PATCH = 0;
-
 
 // ============================================================================
 // 1. TIMING & PROTOCOL CONSTANTS
@@ -28,20 +27,24 @@ constexpr uint8_t FW_VER_PATCH = 0;
   constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 30000UL;  // 30s VBAT + SHT41 cadence (debug)
   constexpr uint32_t AUTH_TIMEOUT_MS         = 20000UL;  // 20s auth window for manual testing
 #else
-  constexpr uint32_t LOOP_INTERVAL_MS        = 60000UL;  // 60s main loop cadence (field BLE advert burst)
+  constexpr uint32_t LOOP_INTERVAL_MS        = 60000UL;  // 60s main loop cadence (field)
   constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 600000UL; // 10m VBAT + SHT41 cadence (field)
-  constexpr uint32_t AUTH_TIMEOUT_MS         = 15000UL;   // 15s auth window for mobile app
+  constexpr uint32_t AUTH_TIMEOUT_MS         = 15000UL;  // 15s auth window for mobile app
 #endif
 
-constexpr uint32_t CONNECTED_INTERVAL_MS = 5000UL; // 5s live GATT notification cadence
-constexpr uint32_t ADV_BURST_MS          = 7500UL;  // 7500ms BLE beacon burst per wake cycle
+constexpr uint32_t CONNECTED_INTERVAL_MS   = 5000UL;   // 5s live GATT notification cadence
 constexpr uint32_t FAST_SENSOR_INTERVAL_MS = 60000UL;  // 60s NTC burst cadence (field)
-constexpr uint32_t LOG_TIMEOUT_MS = 180000UL;  // 180S (3m) max BLE session timeout before disconnect
-constexpr uint8_t  BLE_COOLDOWN          = 1;      // Number of 30s loops to skip after disconnect
-constexpr uint8_t  MAX_ALLOWED_CLIENTS   = 2;      // Max bonded phones allowed in field mode
+constexpr uint32_t LOG_TIMEOUT_MS          = 180000UL; // 180s (3m) max BLE session timeout before disconnect
+constexpr uint8_t  BLE_COOLDOWN            = 1;        // Number of loops to skip after disconnect
+constexpr uint8_t  MAX_ALLOWED_CLIENTS     = 6;        // Max bonded phones allowed (LRU evicted)
+
+// Two-Mode Advertising Cadences
+constexpr uint16_t ADV_INT_PROVISIONING    = 160;      // 100 ms continuous when D3 == LOW (0.625ms units)
+constexpr uint32_t FIELD_ADV_PERIOD_MS     = 20000UL;  // 20,000 ms slow cadence when D3 == HIGH
+constexpr uint16_t ADV_INT_FIELD_BURST     = 320;      // 200 ms interval during brief field window
+constexpr uint32_t FIELD_ADV_WINDOW_MS     = 650UL;    // ~3-4 packets per 20s window (~2-3 uA avg)
 
 // Fleet Challenge-Response Authentication Constants (0x5679)
-//constexpr char    FLEET_SECRET[]   = "MyFleetSecretKey2026"; // Shared across all n-Loggers
 constexpr uint8_t FLEET_SECRET_LEN = sizeof(FLEET_SECRET) - 1;
 constexpr uint8_t AUTH_NONCE_LEN   = 8; // 8-byte hardware RNG challenge
 constexpr uint8_t AUTH_RESP_LEN    = 8; // Truncated 8-byte SHA-256 response
@@ -53,8 +56,12 @@ enum CtrlCmd : uint8_t {
   CTRL_CMD_SYNC_TIME    = 0x04, // App -> Logger: 0x04 + uint32_t Unix epoch (5 bytes)
   CTRL_CMD_START_DWNLD  = 0x05, // App -> Logger: Enter DWNLD (0x00=All, 0x01=Since Sync)
   CTRL_CMD_START_SETUP  = 0x06, // App -> Logger: Enter SETUP with config payload
-  CTRL_STATUS_CMD_DONE  = 0x07  // Logger -> App: Acknowledge DWNLD or SETUP complete
+  CTRL_STATUS_CMD_DONE  = 0x07, // Logger -> App: Acknowledge DWNLD or SETUP complete
+  CTRL_CMD_ENTER_DFU    = 0x08  // App -> Logger: Reboot into Nordic OTA DFU Bootloader
 };
+
+
+
 
 // ============================================================================
 // 2. PIN & HARDWARE DEFINITIONS (Seeed XIAO nRF52840)

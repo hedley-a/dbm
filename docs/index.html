@@ -50,7 +50,7 @@ Aligned to version 0.1.0 of the firmware.
 <div class="container">
   <header>
     <div>
-      <h1>DBL-ver.0.1.0</h1>
+      <h1>DBL-ver.0.2.0</h1>
       <div class="status-bar">
         <span id="utcStatus">UTC Sync: Waiting...</span>
         <span id="connBadge" class="badge">Disconnected</span>
@@ -106,7 +106,7 @@ Aligned to version 0.1.0 of the firmware.
 
 <!-- Passcode-Protected Setup / Config Modal -->
 <dialog id="configDialog">
-  <h3 style="margin-top:0;">DBL-ver.0.1.0 Configuration</h3>
+  <h3 style="margin-top:0;">DBL-ver.0.2.0 Configuration</h3>
   <p style="font-size:0.85rem; color:var(--muted);">Sends <code>CTRL_CMD_START_SETUP (0x06)</code> to enter SETUP state.</p>
   <label style="display:block; font-size:0.85rem; margin-bottom:0.35rem;">Optional Custom Device Name (max 15 chars):</label>
   <input type="text" id="cfgDeviceName" maxlength="15" placeholder="e.g. Logger-Lab1" style="width:100%;" />
@@ -365,8 +365,20 @@ Aligned to version 0.1.0 of the firmware.
       authChar = await service.getCharacteristic(AUTH_UUID);
       ctrlChar = await service.getCharacteristic(CTRL_UUID);
 
-      await authenticateLogger(authChar);
+      // 1. Check if we are already auto-authenticated (Bonded Field Mode, D3 == HIGH)
+      let initialVal = null;
+      try {
+        initialVal = await dataChar.readValue();
+        console.log("Bonded Field Mode: Auto-authenticated via encrypted link!");
+      } catch (readErr) {
+        // Read blocked -> We are in Magnet/Provisioning Mode (D3 == LOW).
+        // Run the SHA-256(Nonce || FleetSecret) handshake now:
+        console.log("Provisioning Mode: Running Fleet Secret challenge-response...");
+        await authenticateLogger(authChar);
+        initialVal = await dataChar.readValue();
+      }
 
+      // 2. Start live notifications now that link is authenticated
       await dataChar.startNotifications();
       dataChar.addEventListener("characteristicvaluechanged", handleDataNotification);
 
@@ -376,14 +388,16 @@ Aligned to version 0.1.0 of the firmware.
       setConnectedUI(true, bleDevice.name || "Logger");
       await syncTime();
 
-      // Trigger an initial read so UI populates immediately without waiting 5s
-      const initialVal = await dataChar.readValue();
-      handleDataNotification({ target: { value: initialVal } });
+      // 3. Populate UI immediately with the initial reading we already fetched
+      if (initialVal) {
+        handleDataNotification({ target: { value: initialVal } });
+      }
     } catch (err) {
       console.error("BLE Connect Error:", err);
       alert(`Connection failed: ${err.message}`);
     }
   });
+
 
   el("btnExtend").addEventListener("click", async () => {
     await ctrlChar.writeValue(new Uint8Array([CTRL_CMD_EXTEND_5MIN]));
