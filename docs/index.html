@@ -2,7 +2,7 @@
 This is the web-based dashboard for the DBL BLE Logger. 
 It connects to the logger via Web Bluetooth, displays live sensor data, 
 and allows configuration and data export. 40-byte payload size.
-Aligned to version 0.2.0 of the firmware.
+Aligned to version 0.2.1 of the firmware.
 -->
 
 <!DOCTYPE html>
@@ -10,7 +10,7 @@ Aligned to version 0.2.0 of the firmware.
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DBL-ver.0.1.0</title>
+  <title>DBL-ver.0.2.1</title>
   <style>
     :root {
       --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8;
@@ -50,7 +50,7 @@ Aligned to version 0.2.0 of the firmware.
 <div class="container">
   <header>
     <div>
-      <h1>DBL-ver.0.2.0</h1>
+      <h1>DBL-ver.0.2.1</h1>
       <div class="status-bar">
         <span id="utcStatus">UTC Sync: Waiting...</span>
         <span id="connBadge" class="badge">Disconnected</span>
@@ -117,7 +117,7 @@ Aligned to version 0.2.0 of the firmware.
 </dialog>
 
 <script>
-  const DASHBOARD_VER = "0.2.0";
+  const DASHBOARD_VER = "0.2.1";
   document.title = `DBL-ver.${DASHBOARD_VER}`;
   document.querySelector("h1").textContent = `DBL-ver.${DASHBOARD_VER}`;
 
@@ -254,7 +254,7 @@ Aligned to version 0.2.0 of the firmware.
     return out;
   }
 
-  // SHA-256(8B Nonce || FleetSecret) -> first 8 bytes
+  // SHA-256(8B Nonce || FleetSecret) -> first 8 bytes (used in Provisioning Mode D3=LOW)
   async function authenticateLogger(authCharacteristic) {
     if (!authCharacteristic.properties.read) {
       await authCharacteristic.writeValue(new Uint8Array(8));
@@ -297,7 +297,6 @@ Aligned to version 0.2.0 of the firmware.
       fwVersion:      `${dv.getUint8(34)}.${dv.getUint8(35)}.${dv.getUint8(36)}`
     };
 
-    // Track rolling packet sequence drops
     if (lastSeq !== null) {
       const expected = (lastSeq + 1) & 0xFF;
       if (p.packetSeq !== expected) {
@@ -306,29 +305,23 @@ Aligned to version 0.2.0 of the firmware.
     }
     lastSeq = p.packetSeq;
 
-    // Update live firmware version in header
     document.querySelector("h1").textContent = `DBL-ver.${p.fwVersion}`;
 
-    // Sensor readings
     el("valAmb").textContent  = (p.errorFlags & 0x01 || p.ambTemp <= -90) ? "FAULT" : `${p.ambTemp.toFixed(2)} °C`;
     el("valDbp").textContent  = (p.errorFlags & 0x02 || p.dbpTemp <= -90) ? "FAULT" : `${p.dbpTemp.toFixed(2)} °C`;
     el("valRdev").textContent = Number.isNaN(p.rDev) ? "WAIT (3 pts)" : `${p.rDev.toFixed(3)} °C/min`;
 
-    // Battery
     const pct = BATT_PCT_MAP[p.batteryLevel] ?? 0;
     el("valVbat").textContent    = `${p.batteryVoltage.toFixed(2)} V`;
     el("valBattPct").textContent = `Level: ${pct}% (State ${p.batteryLevel}/6)`;
 
-    // Enclosure SHT41
     el("valShtTemp").textContent = (p.errorFlags & 0x04 || Number.isNaN(p.sht41Temp)) ? "FAULT" : `${p.sht41Temp.toFixed(1)} °C`;
     el("valShtHum").textContent  = (p.errorFlags & 0x04 || Number.isNaN(p.sht41Humid)) ? "FAULT" : `${p.sht41Humid.toFixed(1)} %RH`;
 
-    // BLE Link & Diagnostics
     el("valRssi").textContent = `${p.rssi} dBm`;
     const quality = p.rssi >= -65 ? "Good" : (p.rssi >= -80 ? "Fair" : "Weak");
     const errText = decodeErrors(p.errorFlags, p.txDropCount);
     el("valLinkStat").textContent = `Quality: ${quality} | Up: ${formatUptime(p.uptimeSec)} | Errors: ${errText}`;
-
   }
 
   function handleControlNotification(event) {
@@ -350,13 +343,22 @@ Aligned to version 0.2.0 of the firmware.
     el("utcStatus").textContent = `UTC Sync: ${new Date(epochSec * 1000).toISOString().slice(11, 19)}Z`;
   }
 
-  el("btnConnect").addEventListener("click", async () => {
+  // Shared connection & auto-auth routine used by both Manual Picker and Background Auto-Connect
+  async function connectToDevice(device) {
+    if (isConnecting) return;
+    isConnecting = true;
+
     try {
-      bleDevice = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [SERVICE_UUID] }],
-        optionalServices: [SERVICE_UUID]
-      });
-      bleDevice.addEventListener("gattserverdisconnected", () => setConnectedUI(false));
+      if (autoScanAbort) {
+        autoScanAbort.abort();
+        autoScanAbort = null;
+      }
+
+      bleDevice = device;
+      el("connBadge").textContent = `Connecting to ${bleDevice.name || "Logger"}...`;
+
+      bleDevice.removeEventListener("gattserverdisconnected", onDisconnected);
+      bleDevice.addEventListener("gattserverdisconnected", onDisconnected);
 
       const server  = await bleDevice.gatt.connect();
       const service = await server.getPrimaryService(SERVICE_UUID);
@@ -367,37 +369,84 @@ Aligned to version 0.2.0 of the firmware.
 
       // 1. Check if we are already auto-authenticated (Bonded Field Mode, D3 == HIGH)
       let initialVal = null;
+      let authModeLabel = "Bonded";
       try {
         initialVal = await dataChar.readValue();
         console.log("Bonded Field Mode: Auto-authenticated via encrypted link!");
       } catch (readErr) {
-        // Read blocked -> We are in Magnet/Provisioning Mode (D3 == LOW).
-        // Run the SHA-256(Nonce || FleetSecret) handshake now:
+        // Read blocked -> Magnet/Provisioning Mode (D3 == LOW) requires Fleet Secret handshake
         console.log("Provisioning Mode: Running Fleet Secret challenge-response...");
+        authModeLabel = "Provisioned";
         await authenticateLogger(authChar);
         initialVal = await dataChar.readValue();
       }
 
-      // 2. Start live notifications now that link is authenticated
+      // 2. Subscribe to live notifications
       await dataChar.startNotifications();
       dataChar.addEventListener("characteristicvaluechanged", handleDataNotification);
 
       await ctrlChar.startNotifications();
       ctrlChar.addEventListener("characteristicvaluechanged", handleControlNotification);
 
-      setConnectedUI(true, bleDevice.name || "Logger");
+      setConnectedUI(true, bleDevice.name || "Logger", authModeLabel);
       await syncTime();
 
-      // 3. Populate UI immediately with the initial reading we already fetched
       if (initialVal) {
         handleDataNotification({ target: { value: initialVal } });
       }
     } catch (err) {
       console.error("BLE Connect Error:", err);
+      setConnectedUI(false);
       alert(`Connection failed: ${err.message}`);
+    } finally {
+      isConnecting = false;
+    }
+  }
+
+  function onDisconnected() {
+    setConnectedUI(false);
+  }
+
+  // Background Auto-Connect for previously permitted loggers (zero picker needed)
+  async function startBackgroundAutoConnect() {
+    if (!navigator.bluetooth || !navigator.bluetooth.getDevices) return;
+    try {
+      const permitted = await navigator.bluetooth.getDevices();
+      if (!permitted || permitted.length === 0) return;
+
+      const target = permitted[0];
+      if (!target.watchAdvertisements) return;
+
+      el("connBadge").textContent = `Auto-scanning for ${target.name || "Bonded Logger"}...`;
+      autoScanAbort = new AbortController();
+
+      target.addEventListener("advertisementreceived", async () => {
+        if (!bleDevice || !bleDevice.gatt.connected) {
+          await connectToDevice(target);
+        }
+      }, { once: true });
+
+      await target.watchAdvertisements({ signal: autoScanAbort.signal });
+    } catch (err) {
+      if (err.name !== "AbortError") {
+        console.log("Background auto-scan unavailable:", err.message);
+      }
+    }
+  }
+
+  el("btnConnect").addEventListener("click", async () => {
+    try {
+      const device = await navigator.bluetooth.requestDevice({
+        filters: [{ services: [SERVICE_UUID] }],
+        optionalServices: [SERVICE_UUID]
+      });
+      await connectToDevice(device);
+    } catch (err) {
+      if (err.name !== "NotFoundError") {
+        console.error("Device Picker Error:", err);
+      }
     }
   });
-
 
   el("btnExtend").addEventListener("click", async () => {
     await ctrlChar.writeValue(new Uint8Array([CTRL_CMD_EXTEND_5MIN]));
@@ -425,7 +474,10 @@ Aligned to version 0.2.0 of the firmware.
     }
     setConnectedUI(false);
   });
+
+  // Automatically watch for previously paired loggers when dashboard opens
+  window.addEventListener("load", startBackgroundAutoConnect);
 </script>
 </body>
 </html>
-
+ 

@@ -297,6 +297,8 @@ static void triggerDfuReset() {
 // SOFTDEVICE SECURITY, GAP & GATT CALLBACKS
 
 // ============================================================================
+
+/*
 static bool pairing_passkey_cb(uint16_t conn_handle, uint8_t const passkey[6], bool match_request) {
   (void)match_request;
 
@@ -328,6 +330,7 @@ static void pairing_complete_cb(uint16_t conn_handle, uint8_t auth_status) {
     Bluefruit.disconnect(conn_handle);
   }
 }
+
 static void connect_callback(uint16_t conn_handle) {
   ble.connected = true;
   ble.authenticated = false;
@@ -346,6 +349,7 @@ static void connect_callback(uint16_t conn_handle) {
   if (loopTaskHandle != NULL)
     xTaskNotifyGive(loopTaskHandle);
 }
+    */
 static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   (void)conn_handle;
   (void)reason;
@@ -356,6 +360,7 @@ static void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   if (loopTaskHandle != NULL)
     xTaskNotifyGive(loopTaskHandle);
 }
+/*
 // Blocks GATT reads of sensor data until authenticated
 static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic *chr,
                                    ble_gatts_evt_read_t *req) {
@@ -368,6 +373,7 @@ static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic *chr,
                         : BLE_GATT_STATUS_ATTERR_READ_NOT_PERMITTED;
   sd_ble_gatts_rw_authorize_reply(conn_hdl, &reply);
 }
+*/
 // Verifies 8-byte SHA-256 response written by client during Provisioning Mode
 static void auth_write_cb(uint16_t conn_hdl, BLECharacteristic *chr,
                           uint8_t *data, uint16_t len) {
@@ -433,6 +439,76 @@ static void control_write_cb(uint16_t conn_hdl, BLECharacteristic *chr,
     break;
   }
 }
+// ============================================================================
+// FIXED SECURITY & CONNECTION CALLBACKS (NO SMP COLLISION)
+// ============================================================================
+static bool pairing_passkey_cb(uint16_t conn_handle, uint8_t const passkey[6], bool match_request) {
+  (void)match_request;
+
+  // Reject unbonded pairing attempts immediately if magnet/jumper (D3 == LOW) is not active
+  if (!sys.dumpEnabled) {
+    Bluefruit.disconnect(conn_handle);
+    return false;
+  }
+
+  // In Provisioning Mode (D3 == LOW), evict oldest bond if 6 slots are full
+  evictOldestBondIfFull();
+
+  if (sys.dumpEnabled) {
+    Serial.printf("Provisioning Passkey for new phone: %.6s\n", passkey);
+  }
+  return true;
+}
+
+static void pairing_complete_cb(uint16_t conn_handle, uint8_t auth_status) {
+  if (auth_status == BLE_GAP_SEC_STATUS_SUCCESS) {
+    syncAndTouchLatestBond();
+    if (!sys.dumpEnabled) {
+      ble.authenticated = true;
+      updateBlePayloadAndNotify(payload);
+    }
+  } else {
+    Bluefruit.disconnect(conn_handle);
+  }
+}
+
+static void connect_callback(uint16_t conn_handle) {
+  ble.connected      = true;
+  ble.authenticated  = false;
+  ble.oneMinWarnSent = false;
+  ble.connHandle     = conn_handle;
+  ble.connectMs      = millis();
+  ble.timeoutMs      = LOG_TIMEOUT_MS;
+
+  sd_ble_gap_rssi_start(conn_handle, 2, 0);
+
+  // DO NOT call conn->requestPairing() here!
+  // Let the bonded phone initiate LL_ENC_REQ when reading dataChar (SECMODE_ENC_WITH_MITM)
+  // to avoid SMP collision.
+
+  generateAndPublishNonce();
+  if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
+}
+
+// Auto-authenticates bonded Field Mode clients as soon as link encryption completes
+static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, ble_gatts_evt_read_t* req) {
+  (void)chr;
+  (void)req;
+
+  BLEConnection* conn = Bluefruit.Connection(conn_hdl);
+  // In Field Mode (D3 == HIGH), if the OS encrypted the link using a stored bond key, auto-authenticate!
+  if (!sys.dumpEnabled && conn != nullptr && conn->secured() && !ble.authenticated) {
+    ble.authenticated = true;
+  }
+
+  ble_gatts_rw_authorize_reply_params_t reply = { .type = BLE_GATTS_AUTHORIZE_TYPE_READ };
+  reply.params.read.gatt_status = ble.authenticated
+                                    ? BLE_GATT_STATUS_SUCCESS
+                                    : BLE_GATT_STATUS_ATTERR_READ_NOT_PERMITTED;
+  sd_ble_gatts_rw_authorize_reply(conn_hdl, &reply);
+}
+
+
 // ============================================================================
 // PUBLIC BLE API
 // ============================================================================
@@ -536,63 +612,59 @@ void notifyBleCommandDone() {
     controlChar.notify(&doneByte, sizeof(doneByte));
   }
 }
+
+// ============================================================================
+// FIXED TWO-MODE ADVERTISING MANAGER (ZERO DRIFT & TRUE ~3uA SLEEP)
+// ============================================================================
 void manageBleAdvertisingAndSession() {
-  static uint32_t lastFieldAdvMs = 0;
   static bool wasProvisioningMode = false;
+
   // --------------------------------------------------------------------------
-  // BRANCH A: DISCONNECTED -> Two-Mode Advertising (100ms Magnet vs 20s Field)
+  // BRANCH A: DISCONNECTED
   // --------------------------------------------------------------------------
   if (!ble.connected) {
 #ifdef DEBUG
     setLed(BLUE_LED);
 #endif
+  if (!ble.connected) {
     if (sys.dumpEnabled != wasProvisioningMode) {
-      if (Bluefruit.Advertising.isRunning())
-        Bluefruit.Advertising.stop();
+      if (Bluefruit.Advertising.isRunning()) Bluefruit.Advertising.stop();
       wasProvisioningMode = sys.dumpEnabled;
-      lastFieldAdvMs = 0;
     }
-    if (sys.dumpEnabled) {
-      // PROVISIONING MODE (D3 == LOW): Fast 100ms continuous advertising
-      if (!Bluefruit.Advertising.isRunning()) {
-        Bluefruit.Advertising.setInterval(ADV_INT_PROVISIONING,
-                                          ADV_INT_PROVISIONING);
-        ble.lastAdvOk = Bluefruit.Advertising.start(0);
-      }
-    } else if (ble.skipCycles > 0) {
+
+    if (ble.skipCycles > 0 && !sys.dumpEnabled) {
       ble.skipCycles--;
-    } else {
-      // FIELD MODE (D3 == HIGH): Slow 20,000ms cadence (~2-3 uA radio average)
-      if ((uint32_t)(millis() - lastFieldAdvMs) >= FIELD_ADV_PERIOD_MS) {
-        lastFieldAdvMs = millis();
-        clearFpuAndPowerDomains();
-        registerSnapshot(2, millis());
-        ulTaskNotifyTake(pdTRUE, 0);
-        Bluefruit.Advertising.setInterval(ADV_INT_FIELD_BURST,
-                                          ADV_INT_FIELD_BURST);
-        ble.lastAdvOk = Bluefruit.Advertising.start(0);
-        registerSnapshot(3, millis());
-        if (!ble.connected) {
-          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(FIELD_ADV_WINDOW_MS));
-        }
-        registerSnapshot(4, millis());
-        if (!ble.connected) {
-          Bluefruit.Advertising.stop();
-        } else {
-          nextWakeMs = millis() + CONNECTED_INTERVAL_MS;
-        }
-        saveSnapshotsToFlash();
-      }
+      return;
     }
-    setLed(ALL_OFF);
+
+    if (!Bluefruit.Advertising.isRunning()) {
+      uint16_t advInterval = sys.dumpEnabled ? ADV_INT_PROVISIONING : ADV_INT_FIELD_SLOW;
+      Bluefruit.Advertising.setFastTimeout(0); // Never drop or stop advertising
+      Bluefruit.Advertising.setInterval(advInterval, advInterval);
+      ble.lastAdvOk = Bluefruit.Advertising.start(0);
+    }
+
+    
     return;
   }
+  setLed(ALL_OFF);
+}
+
   // --------------------------------------------------------------------------
-  // BRANCH B: CONNECTED -> Enforce authentication & session timeouts
+  // BRANCH B: CONNECTED -> Auto-auth check (Field Mode) & Session Timeouts
   // --------------------------------------------------------------------------
-  if (sys.dumpEnabled)
-    return; // No timeout while magnet holds D3 == LOW
+  if (!sys.dumpEnabled && !ble.authenticated) {
+    BLEConnection* conn = Bluefruit.Connection(ble.connHandle);
+    if (conn != nullptr && conn->secured()) {
+      ble.authenticated = true;
+      updateBlePayloadAndNotify(payload);
+    }
+  }
+
+  if (sys.dumpEnabled) return; // No timeout while magnet holds D3 == LOW
+
   uint32_t elapsed = millis() - ble.connectMs;
+
   if (!ble.authenticated) {
     if (elapsed > AUTH_TIMEOUT_MS) {
       Bluefruit.disconnect(ble.connHandle);
@@ -600,16 +672,18 @@ void manageBleAdvertisingAndSession() {
     }
     return;
   }
-  if (!ble.oneMinWarnSent && ble.timeoutMs > 60000UL &&
-      elapsed >= (ble.timeoutMs - 60000UL)) {
+
+  if (!ble.oneMinWarnSent && ble.timeoutMs > 60000UL && elapsed >= (ble.timeoutMs - 60000UL)) {
     uint8_t warnByte = CTRL_STATUS_WARN_1MIN;
     if (controlChar.notifyEnabled(ble.connHandle)) {
       controlChar.notify(&warnByte, sizeof(warnByte));
     }
     ble.oneMinWarnSent = true;
   }
+
   if (elapsed >= ble.timeoutMs) {
     Bluefruit.disconnect(ble.connHandle);
     ble.skipCycles = BLE_COOLDOWN;
   }
 }
+

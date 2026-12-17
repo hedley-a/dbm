@@ -17,7 +17,7 @@
 // ============================================================================
 constexpr uint8_t FW_VER_MAJOR = 0;
 constexpr uint8_t FW_VER_MINOR = 2;
-constexpr uint8_t FW_VER_PATCH = 0;
+constexpr uint8_t FW_VER_PATCH = 1;
 
 // ============================================================================
 // 1. TIMING & PROTOCOL CONSTANTS
@@ -40,7 +40,7 @@ constexpr uint8_t  MAX_ALLOWED_CLIENTS     = 6;        // Max bonded phones allo
 
 // Two-Mode Advertising Cadences
 constexpr uint16_t ADV_INT_PROVISIONING    = 160;      // 100 ms continuous when D3 == LOW (0.625ms units)
-constexpr uint32_t FIELD_ADV_PERIOD_MS     = 20000UL;  // 20,000 ms slow cadence when D3 == HIGH
+constexpr uint32_t ADV_INT_FIELD_SLOW     = 16000UL;  // 10,000 ms slow cadence when D3 == HIGH
 constexpr uint16_t ADV_INT_FIELD_BURST     = 320;      // 200 ms interval during brief field window
 constexpr uint32_t FIELD_ADV_WINDOW_MS     = 650UL;    // ~3-4 packets per 20s window (~2-3 uA avg)
 

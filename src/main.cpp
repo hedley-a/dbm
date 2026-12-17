@@ -40,7 +40,7 @@ constexpr uint8_t stateBit(LoggerState s) {
 
 constexpr StateConfig STATE_TABLE[] = {
   /* BOOT  */ { 0,                     stateBit(LoggerState::LOG) | stateBit(LoggerState::DUMP) | stateBit(LoggerState::ERROR) },
-  /* LOG   */ { FIELD_ADV_PERIOD_MS,   stateBit(LoggerState::READ) | stateBit(LoggerState::DUMP) | stateBit(LoggerState::ERROR) },
+  /* LOG   */ { LOOP_INTERVAL_MS,   stateBit(LoggerState::READ) | stateBit(LoggerState::DUMP) | stateBit(LoggerState::ERROR) },
   /* DUMP  */ { CONNECTED_INTERVAL_MS, stateBit(LoggerState::LOG) | stateBit(LoggerState::ERROR) },
   /* READ  */ { CONNECTED_INTERVAL_MS, stateBit(LoggerState::DWNLD) | stateBit(LoggerState::SETUP) | stateBit(LoggerState::LOG) | stateBit(LoggerState::ERROR) },
   /* DWNLD */ { 50,                    stateBit(LoggerState::READ) | stateBit(LoggerState::LOG) | stateBit(LoggerState::ERROR) },
