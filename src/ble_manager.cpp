@@ -490,13 +490,12 @@ static void connect_callback(uint16_t conn_handle) {
   if (loopTaskHandle != NULL) xTaskNotifyGive(loopTaskHandle);
 }
 
-// Auto-authenticates bonded Field Mode clients as soon as link encryption completes
+// 2. In data_read_authorize_cb() inside src/ble_manager.cpp:
 static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, ble_gatts_evt_read_t* req) {
   (void)chr;
   (void)req;
 
   BLEConnection* conn = Bluefruit.Connection(conn_hdl);
-  // In Field Mode (D3 == HIGH), if the OS encrypted the link using a stored bond key, auto-authenticate!
   if (!sys.dumpEnabled && conn != nullptr && conn->secured()) {
     ble.authenticated = true;
   }
@@ -507,6 +506,8 @@ static void data_read_authorize_cb(uint16_t conn_hdl, BLECharacteristic* chr, bl
                                     : BLE_GATT_STATUS_ATTERR_READ_NOT_PERMITTED;
   sd_ble_gatts_rw_authorize_reply(conn_hdl, &reply);
 }
+
+
 
 
 // ============================================================================
