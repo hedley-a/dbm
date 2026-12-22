@@ -14,3 +14,11 @@ Thumbs.db
 
 include/secrets.h
 src/secrets.h
+
+# KiCad temporary & backup files
+*-backups/
+*.lck
+*.bak
+*.bck
+fp-info-cache
+
