@@ -14,8 +14,8 @@
 
 | XIAO Pin | nRF52 Pin | Connected Hardware | Circuit Details & Firmware Notes |
 | :--- | :--- | :--- | :--- |
-| **A0** | `P0.02` | Connector `DB1` (Pin 1) | `DBP` `10K Thermistor to GND` `18k` (`R2`); `10nF` (`C1`) filter to GND. Pin 2 is GND. |
-| **A1** | `P0.03` | Connector `TP2` (Pin 1) | `TOP` `10K Thermistor to GND` `18k` (`R1`); `10nF` (`C2`) filter to GND. Pin 2 is GND. |
+| **A0** | `P0.02` | Connector `DB1` (Pin 1) | DBP `10K Thermistor to GND` `18k` (`R2`); `10nF` (`C1`) filter to GND. Pin 2 is GND. |
+| **A1** | `P0.03` | Connector `TP2` (Pin 1) | TOP `10K Thermistor to GND` `18k` (`R1`); `10nF` (`C2`) filter to GND. Pin 2 is GND. |
 | **A2** | `P0.28` | Voltage Divider Reference | `18k` (`R3`) from `D9` + `18k` (`R4`) to GND (half-rail reference when `D9` is HIGH); `10nF` (`C3`) to GND. |
 | **D4** | `P0.04` | I2C `SDA` (`U2` TMP102) | `5.1k` (`R7`) pull-up to `3V3`. |
 | **D5** | `P0.05` | I2C `SCL` (`U2` TMP102) | `5.1k` (`R8`) pull-up to `3V3`. |
