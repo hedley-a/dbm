@@ -9,7 +9,7 @@
 SystemFlags sys;
 BleSession ble;
 SensorPayload payload = {0};
-DailyStats dailyStats = {999.0f, -999.0f, 999.0f, -999.0f, 999.0f, -999.0f};
+DailyStats dailyStats = {999.0f, -999.0f, 999.0f, -999.0f};
 
 TaskHandle_t loopTaskHandle = NULL;
 uint32_t nextWakeMs         = 0;

@@ -125,9 +125,8 @@ void printDumpReadings(const SensorPayload &p, uint32_t sampleTimestampMs, bool 
   }
 
   if (didSlowSample) {
-    Serial.printf("   -> ENCLOSURE: %.1f C (%.1f..%.1f) | %.1f %%RH (%.1f..%.1f) | VBAT: %.3f V (Lvl %u / %u%%, %.3f..%.3f)\n",
-                  p.sht41Temp, dailyStats.minTemp, dailyStats.maxTemp,
-                  p.sht41Humid, dailyStats.minHumid, dailyStats.maxHumid,
+    Serial.printf("   -> TMP102: %.1f C (%.1f..%.1f) | VBAT: %.3f V (Lvl %u / %u%%, %.3f..%.3f)\n",
+                  p.tmp102Temp, dailyStats.minTemp, dailyStats.maxTemp,
                   p.batteryVoltage, p.batteryLevel, batteryLevelToPercent(p.batteryLevel),
                   dailyStats.minVbat, dailyStats.maxVbat);
   }

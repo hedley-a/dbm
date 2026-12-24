@@ -17,18 +17,23 @@
 // ============================================================================
 constexpr uint8_t FW_VER_MAJOR = 0;
 constexpr uint8_t FW_VER_MINOR = 2;
-constexpr uint8_t FW_VER_PATCH = 1;
+constexpr uint8_t FW_VER_PATCH = 2;
+
+// 22.12.2026 : TMP102 subsitute for SHT41 -  
+// poll the OS ready bit in register 0x01 for conversion complete
+// Add: 3 users for BLE connection - advertise - allows connection setup share
+// Change dump Pin to D8  
 
 // ============================================================================
 // 1. TIMING & PROTOCOL CONSTANTS
 // ============================================================================
 #ifdef DEBUG
   constexpr uint32_t LOOP_INTERVAL_MS        = 10000UL;  // 10s main loop cadence (debug)
-  constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 30000UL;  // 30s VBAT + SHT41 cadence (debug)
+  constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 30000UL;  // 30s VBAT + TMP102 cadence (debug)
   constexpr uint32_t AUTH_TIMEOUT_MS         = 20000UL;  // 20s auth window for manual testing
 #else
   constexpr uint32_t LOOP_INTERVAL_MS        = 60000UL;  // 60s main loop cadence (field)
-  constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 600000UL; // 10m VBAT + SHT41 cadence (field)
+  constexpr uint32_t SLOW_SENSOR_INTERVAL_MS = 600000UL; // 10m VBAT + TMP102 cadence (field)
   constexpr uint32_t AUTH_TIMEOUT_MS         = 15000UL;  // 15s auth window for mobile app
 #endif
 
@@ -60,15 +65,12 @@ enum CtrlCmd : uint8_t {
   CTRL_CMD_ENTER_DFU    = 0x08  // App -> Logger: Reboot into Nordic OTA DFU Bootloader
 };
 
-
-
-
 // ============================================================================
 // 2. PIN & HARDWARE DEFINITIONS (Seeed XIAO nRF52840)
 // ============================================================================
-constexpr int     DUMP_PIN       = D3; // P0.29: Reed switch / jumper for Serial & BLE dump
+constexpr int     DUMP_PIN       = D8; // P0.29: Reed switch / jumper for Serial & BLE dump
 constexpr uint8_t DUMP_PORT_PIN  = 29; // Raw nRF52 Port 0 pin number for SENSE interrupt
-constexpr uint8_t SHT41_ADDR     = 0x44;
+constexpr uint8_t TMP102_ADDR     = 0x48;
 
 constexpr int PIN_EXCITATION = D9; // Switched 3V3 bias rail for NTC voltage dividers
 constexpr int PIN_AMB        = D0; // A0 / D0: Ambient NTC thermistor probe
@@ -108,8 +110,8 @@ struct SensorPayload {
   float    dbpTemp;        // Bytes 4..7:   D1 DBP NTC (°C)
   float    rDev;           // Bytes 8..11:  First derivative dT/dt (°C/min)
   float    batteryVoltage; // Bytes 12..15: Raw VBAT (V)
-  float    sht41Temp;      // Bytes 16..19: Enclosure SHT41 Temp (°C)
-  float    sht41Humid;     // Bytes 20..23: Enclosure SHT41 Humidity (%RH)
+  float    tmp102Temp;      // Bytes 16..19: Enclosure TMP102 Temp (°C)
+  //float    sht41Humid;     // Bytes 20..23: Enclosure SHT41 Humidity (%RH)
   uint32_t uptimeSec;      // Bytes 24..27: Seconds since boot (millis() / 1000)
   uint16_t txDropCount;    // Bytes 28..29: Cumulative failed BLE notify() count
   uint8_t  batteryLevel;   // Byte 30:      Bits 0..2 = 3-bit battery state (0..6)
