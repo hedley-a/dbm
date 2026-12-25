@@ -1,11 +1,17 @@
 {
+    "git.autoRepositoryDetection": "openEditors",
     "files.exclude": {
         "**/*.pdf": true,
         "**/*.png": true,
         "**/EMC_compliance.md": true,
         "**/schematic_dbl": true,
         "**/OccupancyIdentify.md": true,
-
-        
+        "**/images": true
+    },
+    "files.watcherExclude": {
+        "**/.git/objects/**": true,
+        "**/.git/subtree-cache/**": true,
+        "**/images/**": true,
+        "**/readmes/**": true
     }
 }
