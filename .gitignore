@@ -1,17 +1,26 @@
-.pio/
-.vscode/.browse.c_cpp.db*
-.vscode/c_cpp_properties.json
-.vscode/launch.json
-.vscode/ipch
-*.elf
-*.bin
-*.hex
-*.map
-.DS_Store
-Thumbs.db
-*.png
-*.pdf
+# 1. Ignore everything by default
+*
 
-include/secrets.h
-src/secrets.h
-include/docs/index.html
+# 2. Un-ignore directories, EXCEPT PlatformIO's build/library cache
+!*/
+.pio/
+
+# 3. Always keep the .gitignore file itself
+!.gitignore
+
+# 4. Un-ignore your specific file types anywhere in the project
+!*.ini
+!*.h
+!*.cpp
+!*.py
+!*.example
+
+# 5. Un-ignore specific files at exact paths
+!/docs/index.html
+!/copilot-instructions.md
+!/.vscode/extensions.json
+!/.vscode/settings.json
+!**/README
+
+# 6. Re-ignore sensitive header files (MUST stay at the bottom)
+secrets.h
